@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Hello DSH 徽章",
+    "description": "在输入框下方显示一个小徽章，用来确认插件已经装好并在运行。",
+    "detail": "docs/DETAIL.md"
+  }
+}

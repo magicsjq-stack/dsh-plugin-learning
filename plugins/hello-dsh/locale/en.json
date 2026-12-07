@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Hello DSH badge",
+    "description": "Shows a small badge below the message composer so you can tell the plugin is installed and running.",
+    "detail": "docs/DETAIL.md"
+  }
+}

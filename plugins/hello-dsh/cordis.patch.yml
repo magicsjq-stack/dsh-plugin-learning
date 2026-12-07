@@ -1,0 +1,5 @@
+# 这份文件是"安装说明"：告诉 DSH 要加载哪个插件。
+# insert 表示"新增一行"；id 是这个插件在 DSH 里的名字（随便取，但要唯一）。
+- insert:
+    - id: hello-dsh
+      name: '@local/hello-dsh'
