@@ -24,8 +24,8 @@
 | 1 | [第一个插件：Hello DSH 徽章](docs/01-第一个插件.md) | 插件包结构、Host/Client 两端、插槽 | `plugins/hello-dsh` | ✅ 完成 |
 | 2 | [让插件会干活：写一个工具](docs/02-第一个工具.md) | 注册工具、参数校验、返回结构、错误处理 | `plugins/eda-peek` | ✅ 完成 |
 | 3 | [让 DSH 调用外部程序](docs/03-调用命令行.md) | `spawn`、JSON 信封、超时与失败、安全边界 | `plugins/eda-cli` | ✅ 代码完成，待真机验证 |
-| 4 | 在编辑器里画第一个器件 | `session` / `invoke` / 脚本接口 | — | ⬜ 待开始 |
-| 5 | 读懂并生成工程文件 | 文件格式、批量修改、`format validate` | — | ⬜ 待开始 |
+| 4 | [建工程、放器件](docs/04-建工程放器件.md) | `openProject`、`createSchematic`、器件放置与读回验证 | 脚本运行 | 🚧 画布视觉待确认 |
+| 5 | 连线与网表 | `WIRE`、`SCH_Netlist`、连通性验证 | — | ⬜ 待开始 |
 | 6 | 实战 + 发布 | 端到端流程、打包上架 | — | ⬜ 待开始 |
 
 > 状态：✅ 已完成　🚧 进行中　⬜ 待开始。每完成一课提交一次 commit。
