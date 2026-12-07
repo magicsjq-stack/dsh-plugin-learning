@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "EDA 命令行",
+    "description": "新增 eda_cli 工具：调用本机的嘉立创EDA 专业版命令行客户端，并解析它返回的 JSON。",
+    "detail": "docs/DETAIL.md"
+  }
+}

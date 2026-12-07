@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "EDA command line",
+    "description": "Adds an eda_cli tool that drives the installed 嘉立创EDA Pro command-line client and returns its JSON result.",
+    "detail": "docs/DETAIL.md"
+  }
+}

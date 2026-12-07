@@ -1,0 +1,22 @@
+{
+  "name": "@local/eda-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "让 AI 调用嘉立创EDA 专业版的命令行客户端：检查安装、开工程、执行脚本、导出文件。",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}

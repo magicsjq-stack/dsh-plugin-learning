@@ -1,0 +1,3 @@
+- insert:
+    - id: eda-cli
+      name: '@local/eda-cli'
