@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="EDA file peek">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#123a5a"/>
+  <path d="M18 14h18l10 10v12" fill="none" stroke="#e8f2fa" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M36 14v10h10" fill="none" stroke="#e8f2fa" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="38" cy="40" r="9" fill="none" stroke="#5ec8f2" stroke-width="4"/>
+  <path d="M44.5 46.5L52 54" fill="none" stroke="#5ec8f2" stroke-width="5" stroke-linecap="round"/>
+</svg>

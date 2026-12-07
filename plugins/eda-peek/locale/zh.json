@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "EDA 文件探针",
+    "description": "新增 eda_peek 工具：不打开原软件，也能告诉 AI 一个文件里装了什么——zip 目录、JSON 键名、文本开头。",
+    "detail": "docs/DETAIL.md"
+  }
+}

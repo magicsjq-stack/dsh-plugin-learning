@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "EDA file peek",
+    "description": "Adds an eda_peek tool that tells the model what a file really contains — zip entries, JSON keys, text preview — without opening the application that created it.",
+    "detail": "docs/DETAIL.md"
+  }
+}

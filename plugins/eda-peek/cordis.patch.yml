@@ -1,0 +1,5 @@
+# 和第 1 课一样的安装说明，只是换了 id 和包名。
+# 每个插件都要有自己的 id，不能和别的插件重名。
+- insert:
+    - id: eda-peek
+      name: '@local/eda-peek'

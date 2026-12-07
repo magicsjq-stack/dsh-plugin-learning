@@ -1,0 +1,22 @@
+{
+  "name": "@local/eda-peek",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "给 AI 一个文件探针工具：不打开原软件，也能看懂任意文件的结构。",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}
