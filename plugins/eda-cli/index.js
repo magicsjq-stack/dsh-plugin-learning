@@ -4,16 +4,20 @@
  * 这是"让 DSH 操作其他软件"最关键的一环：
  *   DSH 插件  --spawn-->  lceda-pro.exe  --CLI-->  你的工程
  *
- * 好消息是嘉立创EDA 专业版自带命令行客户端（≥ 4.1.60），
- * 而且所有命令都返回同一个 JSON 信封：{ ok, value, logs, durationMs }
+ * 嘉立创EDA 专业版（≥ 4.1.60）自带命令行客户端，所有命令都返回同一个 JSON 信封：
+ *   { ok, value, logs, durationMs }
  * 所以我们只要把参数传进去、把 stdout 读回来、解析 JSON 就完事。
  *
- * 一个容易踩的坑：这个程序在 PowerShell 里直接用 `& exe --help` 抓不到输出。
- * 但 Node 的 spawn 走管道，没有这个问题——这也是我们为什么不走 PowerShell。
+ * 两个已经踩过的坑：
+ *   1. 这个程序在 PowerShell 里 `& exe --help` 抓不到输出（官方文档专门警告过）。
+ *      Node 的 spawn 走管道没有这个问题——这就是我们不用 PowerShell 的原因。
+ *   2. 没有 `--version` 参数。查版本用 `--help`，第一行就是版本号。
  */
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
 export const name = 'eda-cli'
@@ -124,30 +128,56 @@ const cliTool = {
   name: 'eda_cli',
 
   description:
-    'Run the 嘉立创EDA (EasyEDA) Pro command-line client installed on this computer and return its result. '
+    'Drive the 嘉立创EDA (EasyEDA) Pro editor installed on this computer through its command-line client. '
     + 'Every command answers with the same JSON envelope { ok, value, logs, durationMs }. '
-    + 'Start with action "doctor" to check that the client is installed and reachable, or "version" to read '
-    + 'its version. Use action "run" with raw CLI arguments to drive the editor: open a project headlessly, '
-    + 'list sessions, invoke a JavaScript snippet against a live session, query the document API, or validate '
-    + 'a generated project file. The tool only ever launches the EasyEDA Pro executable, never an arbitrary program.',
+    + 'Actions: "doctor" checks the editor is installed and reachable; "help" prints the full command list; '
+    + '"sessions" lists open editor windows with their session ids; "invoke" runs a JavaScript snippet inside '
+    + 'a live editor session (the snippet is an async function body, reads arguments from __CLI__.args, and '
+    + 'its return value comes back in value) — this is how you read or draw inside the editor; '
+    + '"run" passes raw CLI arguments through for anything else (open, mode, doc, format). '
+    + 'If doctor reports connected false, run action "run" with args ["activate"] to start the editor first. '
+    + 'The tool only ever launches the EasyEDA Pro executable, never an arbitrary program.',
 
   parameters: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: ['doctor', 'version', 'run'],
+        enum: ['doctor', 'help', 'sessions', 'invoke', 'run'],
         description:
-          'doctor: check installation and connectivity. version: print the client version. '
-          + 'run: pass `args` straight to the CLI.',
+          'doctor: probe installation and connectivity. help: command list and version. '
+          + 'sessions: list open editor sessions. invoke: run JavaScript in a session. run: raw CLI arguments.',
         default: 'doctor',
       },
+      session: {
+        type: 'string',
+        description: 'For action "invoke": the session id from action "sessions".',
+      },
+      code: {
+        type: 'string',
+        description:
+          'For action "invoke": JavaScript source, treated as an async function body. Read arguments from __CLI__.args '
+          + 'and return a JSON-serialisable value. Prefer `args` over string-building. Large sources are fine here — '
+          + 'the tool writes them to a temporary file instead of the command line.',
+      },
+      code_file: {
+        type: 'string',
+        description: 'For action "invoke": absolute path to a JavaScript file to run instead of `code`.',
+      },
       args: {
+        type: 'object',
+        description: 'For action "invoke": a JSON object exposed to the snippet as __CLI__.args.',
+      },
+      fn: {
+        type: 'string',
+        description: 'For action "invoke": registered function name. Default "run"; leave it alone unless you know the target.',
+      },
+      args_raw: {
         type: 'array',
         items: { type: 'string' },
         description:
           'For action "run": the CLI arguments, one array element each. '
-          + 'Example: ["session","list"] or ["open","--path","D:/proj/Board.eprj","--headless","true"].',
+          + 'Example: ["open","--path","D:/proj/Board.eprj3","--headless","true"].',
       },
       timeout: {
         type: 'integer',
@@ -159,65 +189,103 @@ const cliTool = {
     additionalProperties: false,
   },
 
-  timeoutMs: 180000,
+  timeoutMs: 900000,
   isConcurrencySafe: () => false,
 
   async execute(args) {
     const action = String(args?.action ?? 'doctor')
 
-    let argv
-    if (action === 'doctor') argv = ['doctor']
-    else if (action === 'version') argv = ['--version']
-    else if (action === 'run') {
-      argv = Array.isArray(args?.args) ? args.args.map((item) => String(item)) : []
-      if (argv.length === 0) throw new Error('eda_cli: action "run" needs a non-empty args array')
-    } else throw new Error(`eda_cli: unknown action ${JSON.stringify(action)}`)
-
-    const resolved = resolveExe()
-    if (!resolved) {
-      throw new Error(
-        'eda_cli: 没找到 lceda-pro.exe。请先安装/修复「嘉立创EDA 专业版」（需要 4.1.60 或更新），'
-        + '或设置环境变量 LCEDA_PRO_EXE 指向它。',
-      )
-    }
-
     const seconds = Number(args?.timeout)
-    const timeoutMs = (Number.isFinite(seconds) ? Math.min(600, Math.max(5, seconds)) : DEFAULT_TIMEOUT_S) * 1000
+    const totalSeconds = Number.isFinite(seconds) ? Math.min(900, Math.max(5, seconds)) : DEFAULT_TIMEOUT_S
 
-    const result = await runProcess(resolved.path, argv, timeoutMs)
+    let argv
+    let tempFile
 
-    if (result.spawnError) {
-      throw new Error(`eda_cli: 启动失败 ${resolved.path}: ${result.spawnError.message}`)
-    }
+    if (action === 'doctor') {
+      argv = ['doctor']
+    } else if (action === 'help') {
+      argv = ['--help']
+    } else if (action === 'sessions') {
+      argv = ['session', 'list']
+    } else if (action === 'run') {
+      argv = Array.isArray(args?.args_raw) ? args.args_raw.map((item) => String(item)) : []
+      if (argv.length === 0) throw new Error('eda_cli: action "run" needs a non-empty args_raw array')
+    } else if (action === 'invoke') {
+      const session = String(args?.session ?? '').trim()
+      if (!session) throw new Error('eda_cli: action "invoke" needs a session id (use action "sessions" to list them)')
 
-    const stdout = trim(result.stdout)
-    let parsed
-    let parseError
-    if (stdout.trim()) {
-      try {
-        parsed = JSON.parse(stdout)
-      } catch (error) {
-        parseError = error.message
+      const code = typeof args?.code === 'string' ? args.code : ''
+      const codeFile = typeof args?.code_file === 'string' ? args.code_file : ''
+      if (!code && !codeFile) throw new Error('eda_cli: action "invoke" needs code or code_file')
+
+      let sourcePath = codeFile
+      if (!codeFile) {
+        // 写临时文件，避免命令行长度上限（约 32 KB）
+        tempFile = join(tmpdir(), `eda-cli-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.js`)
+        await writeFile(tempFile, code, 'utf8')
+        sourcePath = tempFile
       }
+
+      argv = ['invoke', '--session', session, '--code-file', sourcePath, '--timeout', String(totalSeconds * 1000)]
+      if (args?.fn !== undefined) argv.push('--fn', String(args.fn))
+      if (args?.args !== undefined) argv.push('--args', JSON.stringify(args.args))
+    } else {
+      throw new Error(`eda_cli: unknown action ${JSON.stringify(action)}`)
     }
 
-    const summary = {
-      exe: resolved.path,
-      exeSource: resolved.source,
-      argv,
-      exitCode: result.exitCode,
-      timedOut: result.timedOut,
-      durationMs: result.durationMs,
-      stdout,
-      stderr: trim(result.stderr),
-    }
-    if (parsed !== undefined) summary.result = parsed
-    else if (parseError) summary.parseError = parseError
+    try {
+      const resolved = resolveExe()
+      if (!resolved) {
+        throw new Error(
+          'eda_cli: 没找到 lceda-pro.exe。请先安装/修复「嘉立创EDA 专业版」（需要 4.1.60 或更新），'
+          + '或设置环境变量 LCEDA_PRO_EXE 指向它。',
+        )
+      }
 
-    if (result.timedOut) {
-      summary.note = `命令超过 ${timeoutMs / 1000} 秒未结束，已被终止。open / invoke 这类命令可以调大 timeout。`
-    }
+      const result = await runProcess(resolved.path, argv, totalSeconds * 1000)
 
-    return summary
+      if (result.spawnError) {
+        throw new Error(`eda_cli: 启动失败 ${resolved.path}: ${result.spawnError.message}`)
+      }
+
+      const stdout = trim(result.stdout)
+      let parsed
+      let parseError
+      const head = stdout.trimStart()
+      if (head.startsWith('{') || head.startsWith('[')) {
+        try {
+          parsed = JSON.parse(stdout)
+        } catch (error) {
+          parseError = error.message
+        }
+      }
+
+      const summary = {
+        exe: resolved.path,
+        exeSource: resolved.source,
+        argv,
+        exitCode: result.exitCode,
+        timedOut: result.timedOut,
+        durationMs: result.durationMs,
+        stdout,
+        stderr: trim(result.stderr),
+      }
+      if (parsed !== undefined) summary.result = parsed
+      else if (parseError) summary.parseError = parseError
+
+      if (parsed?.ok === false) {
+        summary.hint = `CLI 返回失败：${parsed?.error?.code ?? '未知'} — ${parsed?.error?.message ?? '无详情'}`
+      }
+      if (parsed?.ok === true && parsed?.value?.connected === false) {
+        summary.hint = '编辑器还没运行。用 action "run"、args_raw ["activate"] 启动它，再重试。'
+      }
+      if (result.timedOut) {
+        summary.note = `命令超过 ${totalSeconds} 秒未结束，已被终止。open / invoke 这类命令可以调大 timeout。`
+      }
+
+      return summary
+    } finally {
+      if (tempFile) await rm(tempFile, { force: true })
+    }
   },
 }

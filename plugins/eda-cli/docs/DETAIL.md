@@ -9,8 +9,14 @@
 | action | 实际执行的命令 | 用途 |
 |---|---|---|
 | `doctor` | `lceda-pro doctor` | 检查装没装、连不连得上 |
-| `version` | `lceda-pro --version` | 读版本号 |
-| `run` | 你给的 `args` 原样传入 | 开工程、列会话、执行脚本、导出 |
+| `help` | `lceda-pro --help` | 命令全表（第一行就是版本号） |
+| `sessions` | `lceda-pro session list` | 列出打开的编辑器窗口和 session id |
+| `invoke` | `lceda-pro invoke --session … --code-file …` | 在活着的编辑器里执行 JS |
+| `run` | 你给的 `args_raw` 原样传入 | `open` / `mode` / `doc` / `format` 等 |
+
+> 注意：这个 CLI **没有 `--version` 参数**，查版本要用 `help`（`--help` 输出的第一行是 `JLCEDA Pro <版本号>`）。
+
+`invoke` 的代码会先写进一个临时文件，再用 `--code-file` 传过去——因为命令行长度上限约 32 KB，长脚本直接传参会被系统拒绝。
 
 ## 为什么用 Node 的 spawn，而不是 PowerShell
 
