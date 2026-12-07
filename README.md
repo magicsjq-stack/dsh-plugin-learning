@@ -2,6 +2,8 @@
 
 从零开始学做 DeepSeek Harness（DSH）插件。每一课都有**能跑起来的代码**，不是光看理论。
 
+> 📍 仓库地址：<https://github.com/magicsjq-stack/dsh-plugin-learning>
+
 ## 进度表
 
 | # | 课程 | 学到什么 | 状态 |
@@ -49,6 +51,19 @@
 
 ## 这个仓库怎么用
 
-1. 每课结束提交一次：`git add . && git commit -m "第 N 课：..."`。
-2. 想看自己怎么一步步改出来的：`git log --oneline`、`git show`。
-3. 代码改坏了想回到上一课：`git checkout .`（放弃未提交的改动）。
+每课结束，三条命令记进度（在项目根目录执行）：
+
+```powershell
+git add .
+git commit -m "第 N 课：..."
+git push
+```
+
+其它常用的：
+
+| 想干什么 | 命令 |
+|---|---|
+| 看我一步步怎么改的 | `git log --oneline`、`git show` |
+| 代码改坏了，退回上次提交 | `git checkout .`（放弃**未提交**的改动） |
+| 看当前改了什么 | `git status`、`git diff` |
+| 忘了推没推 | `git status`（出现 `ahead` 就是没推） |
