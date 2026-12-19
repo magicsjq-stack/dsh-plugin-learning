@@ -304,17 +304,18 @@ async function describeSession(inner, sessionId) {
 }
 
 function publicRecord(record) {
-  return {
+  const value = {
     dispatchId: record.dispatchId,
     workstation: record.workstation,
     sessionId: record.sessionId,
     status: record.status,
     sentAt: record.sentAt,
-    finishedAt: record.finishedAt || undefined,
     taskPreview: record.taskPreview,
-    reply: record.reply || undefined,
-    error: record.error || undefined,
   }
+  if (record.finishedAt) value.finishedAt = record.finishedAt
+  if (record.reply) value.reply = record.reply
+  if (record.error) value.error = record.error
+  return value
 }
 
 function assistantText(event) {
