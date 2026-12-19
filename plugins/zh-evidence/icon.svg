@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Chinese step notes and evidence">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#15324a"/>
+  <path d="M15 22h24" stroke="#e8f2fa" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M15 32h16" stroke="#9fb7c9" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M15 42h12" stroke="#9fb7c9" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="44" cy="40" r="11" fill="#1f6b4b"/>
+  <path d="M38.5 40.2l3.8 3.8 7.2-8" fill="none" stroke="#8ff0bd" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

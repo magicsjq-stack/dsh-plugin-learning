@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Chinese step notes and evidence",
+    "description": "Asks the model to write short tool-step descriptions in Simplified Chinese, and adds a tool-evidence badge at the end of each turn.",
+    "detail": "docs/DETAIL.md"
+  }
+}
