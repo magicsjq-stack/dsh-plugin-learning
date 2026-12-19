@@ -103,7 +103,7 @@ function makeTool(inner, config, dispatches) {
           }
           for (const ws of value.workstations || []) {
             lines.push(`- ${ws.name}${ws.description ? `（${ws.description}）` : ''} → ${ws.sessionId}`)
-            if (ws.found) lines.push(`    会话：${ws.title || '（无标题）'} | 目录：${ws.cwd || '?'} | ${ws.live ? '运行中' : '未运行（发送时会自动唤醒）'}`)
+            if (ws.found) lines.push(`    会话：${ws.title || '（无标题）'} | 目录：${ws.cwd || '?'} | ${ws.busy ? '正在跑任务' : ws.live ? '已载入（空闲）' : '未载入（发送时会自动唤醒）'}`)
             else lines.push('    ⚠ 找不到这个会话（会话 id 可能写错或被删除）')
           }
           const pending = value.pendingDispatches || []
@@ -113,7 +113,7 @@ function makeTool(inner, config, dispatches) {
         } else if (value.action === 'scan') {
           lines.push(`【会话邮差】最近的用户会话（${value.sessions?.length ?? 0} 个）`)
           for (const s of value.sessions || []) {
-            lines.push(`- ${s.title || '（无标题）'} | ${s.cwd || '?'} | ${s.sessionId} | ${s.live ? '运行中' : '未运行'}`)
+            lines.push(`- ${s.title || '（无标题）'} | ${s.cwd || '?'} | ${s.sessionId} | ${s.live ? '已载入' : '未载入'}`)
           }
         } else if (value.action === 'send') {
           lines.push(`【会话邮差】已派单：${value.dispatchId}`)
@@ -156,6 +156,7 @@ function makeTool(inner, config, dispatches) {
             title: info?.title || '',
             cwd: info?.cwd || '',
             live: info?.live === true,
+            busy: info?.busy === true,
           })
         }
         return {
@@ -295,10 +296,22 @@ async function describeSession(inner, sessionId) {
   } catch {
     // 标题读不到就算了
   }
+  let busy = false
+  try {
+    const events = await inner.sessionQuery.listEvents(sessionId)
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const type = events[index]?.type
+      if (type === 'turn/start') { busy = true; break }
+      if (type === 'turn/end') { busy = false; break }
+    }
+  } catch {
+    // 事件读不到就不标忙
+  }
   return {
     title,
     cwd: record.header.cwd || '',
     live: record.live === true,
+    busy,
     createdAt: record.header.createdAt || 0,
   }
 }
