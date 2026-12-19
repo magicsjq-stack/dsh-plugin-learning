@@ -58,7 +58,7 @@ function makeTool(llm, config, ratings) {
     description:
       'Simulate an MBTI round table on one topic (a job, project, decision or situation). '
       + 'Step 1: one short model call rates the topic’s demand on six work dimensions (structure, detail, people, creative, logic, action). '
-      + 'Step 2: a fixed 16-type × 6-dimension affinity table turns the demand into a 0–100 fit score for all 16 types, deterministically. '
+      + 'Step 2: for each type, its six affinity values are z-scored against that type’s own average and standard deviation, then weighted by the demand and mapped to a 0–100 relative-fit score (50 ≈ the type’s own average; above 50 = the task’s demand hits that type’s relative strengths). '
       + 'Step 3: the top N types (default 4; plus the guard type, INFP by default, when it did not make the top N) each write an independent analysis in parallel. '
       + 'Returns the work profile, the full 16-type ranking with scores, and the detailed analyses; synthesize consensus, differences and any fit gap in your reply. '
       + 'The result also attaches structured presentation data used by the chat badge (ranking, selected types, topic). '
@@ -684,18 +684,27 @@ function parseScreening(text) {
 }
 
 function scorePersona(persona, demand) {
+  // 先把该类型自己的 6 个亲和度做 z 分数（减自身均值、除以自身标准差），
+  // 这样分数衡量的是“任务需求命中这个类型相对强项的程度”，
+  // 而不是“这个类型整体能力有多高”（否则 ENTJ 这种六边形类型永远第一）。
+  const affinity = persona.affinity
+  const mean = affinity.reduce((sum, value) => sum + value, 0) / affinity.length
+  const variance = affinity.reduce((sum, value) => sum + (value - mean) ** 2, 0) / affinity.length
+  const sd = Math.sqrt(variance) || 1
+
   let demandTotal = 0
   let weighted = 0
   const drivers = []
   for (let i = 0; i < DIMENSIONS.length; i += 1) {
     const dim = DIMENSIONS[i]
     const need = demand[dim.key] || 0
-    const affinity = persona.affinity[i] || 0
+    const z = (affinity[i] - mean) / sd
     demandTotal += need
-    weighted += affinity * need
-    if (need > 0 && affinity > 0) drivers.push({ label: dim.label, contribution: affinity * need })
+    weighted += z * need
+    if (need > 0 && z > 0) drivers.push({ label: dim.label, contribution: z * need })
   }
-  const raw = demandTotal === 0 ? 0 : (weighted / (5 * demandTotal)) * 100
+  // 50 = 与这个类型自身平均水平相当；>50 强项命中需求；<50 弱项命中需求。
+  const raw = demandTotal === 0 ? 50 : 50 + (weighted / demandTotal) * 20
   drivers.sort((a, b) => b.contribution - a.contribution)
   return {
     raw,
@@ -710,5 +719,5 @@ function rankAll(demand) {
       const scored = scorePersona(persona, demand)
       return { type, nickname: persona.nickname, score: scored.score, raw: scored.raw, drivers: scored.drivers }
     })
-    .sort((a, b) => b.raw - a.raw || a.type.localeCompare(b.type))
+    .sort((a, b) => b.score - a.score || a.type.localeCompare(b.type))
 }

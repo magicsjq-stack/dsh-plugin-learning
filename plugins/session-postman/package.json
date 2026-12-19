@@ -1,9 +1,9 @@
 {
   "name": "@local/session-postman",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "会话邮差：把任务异步派给配置好的「固定工位」会话；新建工作区+会话+派单前需用户确认要求（expectation）。",
+  "description": "会话邮差：把任务异步派给「固定工位」会话；派单前必须先通过 ping 连通性测试（回复含「会话邮差连通成功」）。",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

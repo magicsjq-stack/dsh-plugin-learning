@@ -389,7 +389,7 @@ window.__ModuleLoader__.load({
               : null,
             h('div', { style: sectionTitle }, '工作需求（0–5）'),
             h(DemandBars, { demand }),
-            h('div', { style: sectionTitle }, '16 型匹配分（公式计算）'),
+            h('div', { style: sectionTitle }, '16 型匹配分（50≈自身平均水平）'),
             h(RankingBars, { ranking, selected, guardAdded: meta.guardAdded }),
             h(
               'div',
@@ -537,7 +537,7 @@ window.__ModuleLoader__.load({
             rating.summary ? h('div', { style: { ...smallNote, marginTop: '4px' } }, rating.summary) : null,
             h('div', { style: sectionTitle }, '工作需求（0–5）'),
             h(DemandBars, { demand: rating.demand }),
-            h('div', { style: sectionTitle }, '16 型匹配分（公式计算）'),
+            h('div', { style: sectionTitle }, '16 型匹配分（50≈自身平均水平）'),
             h(RankingBars, { ranking: rating.ranking, selected: rating.selected, guardAdded: rating.guardAdded }),
             h('div', { style: sectionTitle }, '细析（点击展开全文）'),
             h(DetailsList, {

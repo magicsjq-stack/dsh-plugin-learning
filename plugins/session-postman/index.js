@@ -22,6 +22,14 @@ import path from 'node:path'
 
 export const name = 'session-postman'
 
+/**
+ * 连通性测试（必须有的东西）：
+ * 派单前必须先向目标会话发这条测试消息，目标会话必须只回一句话「会话邮差连通成功」。
+ * ping 的回复通过后，本插件运行期内才允许对该会话 send。
+ */
+const PING_MESSAGE = '这是一条来自主控会话的连通性测试消息。请只回复一句话：“会话邮差连通成功”。不要读取或修改任何文件，不要调用任何工具，也不要展开其他内容。'
+const PING_EXPECT = '会话邮差连通成功'
+
 export const Config = Schema.object({
   workstations: Schema.array(Schema.object({
     name: Schema.string().required().description('工位名（给主控和你看的名字）'),
@@ -30,6 +38,7 @@ export const Config = Schema.object({
   })).default([]).description('固定工位：工作区名 → 已有会话'),
   replyChars: Schema.natural().min(200).max(20000).default(4000).description('返回给主控的回复最多字符数'),
   baseDir: Schema.string().default('D:\\AI_work_space').description('new_workspace 默认把新工作区建在这个目录下（<baseDir>/<名字>）'),
+  pingTimeoutMs: Schema.natural().min(5000).max(100000).default(60000).description('new_workspace 自动做连通性测试时最多等多久（毫秒）'),
 })
 
 export function apply(ctx, config) {
@@ -56,6 +65,7 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
     return [...configured, ...created]
   }
   const replyChars = clampInt(config?.replyChars, 4000, 200, 20000)
+  const pingTimeoutMs = clampInt(config?.pingTimeoutMs, 60000, 5000, 100000)
 
   return {
     name: 'session_postman',
@@ -68,6 +78,7 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
       + '"new_workspace" creates a new folder, registers it as a DSH workspace, creates a new session in it, dispatches the task, and remembers the session as a dynamic workstation. '
       + 'IMPORTANT: never call "new_workspace" without asking the user first. Confirm the workspace name, the full folder path (default <baseDir>/<name>) and the task with the user (for example with ask_user_question); only call it after the user explicitly agrees. Never create folders or workspaces proactively. '
       + 'IMPORTANT: before any "send" or "new_workspace", agree with the user on the deliverable, how far to go (plan/outline only vs draft vs full deliverable), what NOT to do, and the acceptance criteria; put that confirmed requirement in the `expectation` argument. Never upgrade “just a plan” into a full implementation on your own. '
+      + 'MANDATORY CONNECTIVITY TEST: before the first "send" to a workstation in this plugin run, you MUST call action "ping" for that workstation, then action "check" its dispatch id, and the target session must reply with "会话邮差连通成功". "send" refuses to run until the latest ping for that session passed. "new_workspace" automatically pings the new session (waiting up to pingTimeoutMs) and only dispatches the task after the ping passes. The ping message is fixed and must not be rewritten: 这是一条来自主控会话的连通性测试消息。请只回复一句话：“会话邮差连通成功”。不要读取或修改任何文件，不要调用任何工具，也不要展开其他内容。 '
       + 'Dispatches are async: send/new_workspace first, then check later (or when the user asks). The task text must be self-contained — the target session cannot see this conversation. '
       + 'Dynamic workstations live in plugin memory and disappear on plugin/DSH restart.',
     parameters: {
@@ -75,8 +86,8 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'scan', 'send', 'check', 'new_workspace'],
-          description: 'list: show workstations. scan: list recent user sessions. send: dispatch a task. check: read dispatch status/reply. new_workspace: ask the user, then create a workspace + session and dispatch.',
+          enum: ['list', 'scan', 'send', 'check', 'new_workspace', 'ping'],
+          description: 'list: show workstations. scan: list recent user sessions. ping: send the mandatory connectivity test to a workstation (required before send). send: dispatch a task. check: read dispatch status/reply. new_workspace: ask the user, then create a workspace + session and dispatch.',
         },
         workstation: {
           type: 'string',
@@ -130,6 +141,10 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
             lines.push(`- ${ws.name}${ws.dynamic ? '（动态）' : ''}${ws.description ? `（${ws.description}）` : ''} → ${ws.sessionId}`)
             if (ws.found) lines.push(`    会话：${ws.title || '（无标题）'} | 目录：${ws.cwd || '?'} | ${ws.busy ? '正在跑任务' : ws.live ? '已载入（空闲）' : '未载入（发送时会自动唤醒）'}`)
             else lines.push('    ⚠ 找不到这个会话（会话 id 可能写错或被删除）')
+            if (ws.pingStatus === 'passed') lines.push('    连通性测试：已通过')
+            else if (ws.pingStatus === 'pending') lines.push('    连通性测试：等待结果（稍后 check）')
+            else if (ws.pingStatus === 'failed') lines.push('    连通性测试：未通过')
+            else lines.push('    连通性测试：未测试（send 前必须先 ping）')
           }
           const pending = value.pendingDispatches || []
           lines.push('')
@@ -154,10 +169,16 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
           if (value.expectationPreview) lines.push(`  确认的要求：${value.expectationPreview}`)
           lines.push(`  任务预览：${value.taskPreview || ''}`)
           lines.push('  （异步：稍后用 action "check" + dispatch_id 查询结果；新工位在本插件运行期间可用 send 继续派单）')
+        } else if (value.action === 'ping') {
+          lines.push(`【会话邮差】已发送连通性测试：${value.dispatchId}`)
+          lines.push(`  工位：${value.workstation} → 会话 ${value.sessionId}`)
+          lines.push(`  测试原文：${PING_MESSAGE}`)
+          lines.push('  （异步：稍后用 action "check" + dispatch_id 查询结果；只有回复里出现「会话邮差连通成功」才算通过，通过后才能 send）')
         } else if (value.action === 'check') {
           lines.push(`【会话邮差】派单查询（${value.dispatches?.length ?? 0} 个）`)
           for (const d of value.dispatches || []) {
-            lines.push(`- ${d.dispatchId} | ${d.workstation} | ${d.status}`)
+            lines.push(`- ${d.dispatchId} | ${d.workstation} | ${d.status}${d.kind === 'ping' ? ' | 连通性测试' : ''}`)
+            if (d.kind === 'ping') lines.push(`  连通性测试：${d.pingPassed ? '通过' : (d.status === 'pending' ? '等待结果' : '未通过')}`)
             if (d.reply) lines.push('  --- 目标会话的回复 ---', d.reply)
             if (d.error) lines.push(`  错误：${d.error}`)
             if (d.status === 'pending') lines.push('  仍在进行中；稍后再查。')
@@ -174,14 +195,15 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
 
     async execute(args, exec) {
       const action = String(args?.action ?? '')
-      if (!['list', 'scan', 'send', 'check', 'new_workspace'].includes(action)) {
-        throw new Error('session_postman: action must be one of list, scan, send, check, new_workspace')
+      if (!['list', 'scan', 'send', 'check', 'new_workspace', 'ping'].includes(action)) {
+        throw new Error('session_postman: action must be one of list, scan, send, check, new_workspace, ping')
       }
 
       if (action === 'list') {
         const items = []
         for (const ws of workstations()) {
           const info = await describeSession(inner, ws.sessionId).catch(() => null)
+          const lastPing = latestPing(dispatches, ws.sessionId)
           items.push({
             name: ws.name,
             description: ws.description,
@@ -192,6 +214,11 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
             cwd: info?.cwd || '',
             live: info?.live === true,
             busy: info?.busy === true,
+            pingStatus: !lastPing
+              ? 'none'
+              : lastPing.pingPassed === true
+                ? 'passed'
+                : (lastPing.status === 'pending' ? 'pending' : 'failed'),
           })
         }
         return {
@@ -233,6 +260,36 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
         }
       }
 
+      if (action === 'ping') {
+        const name = String(args?.workstation ?? '').trim()
+        if (!name) throw new Error('session_postman: action "ping" needs workstation')
+        const all = workstations()
+        const ws = all.find((item) => item.name === name)
+          || all.find((item) => item.name.toLowerCase() === name.toLowerCase())
+        if (!ws) {
+          throw new Error(`session_postman: 未知工位 "${name}"（未配置或未创建）。现有：${all.map((item) => item.name).join('、') || '（无）'}。`)
+        }
+        let baselineSeq = 0
+        try {
+          const records = await inner.sessionQuery.listEvents(ws.sessionId)
+          if (records && records.length) baselineSeq = records[records.length - 1].seq
+        } catch {
+          // 读不到事件就退化为 0
+        }
+        const record = await pingTo(inner, dispatches, {
+          workstationName: ws.name,
+          sessionId: ws.sessionId,
+          signal: exec?.signal,
+          baselineSeq,
+        })
+        return {
+          action: 'ping',
+          accepted: true,
+          ...publicRecord(record),
+          note: '已异步发送连通性测试，稍后用 action "check" + dispatch_id 查询结果；通过后才能 send',
+        }
+      }
+
       if (action === 'send') {
         const name = String(args?.workstation ?? '').trim()
         const task = String(args?.task ?? '').trim()
@@ -247,6 +304,17 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
           || all.find((item) => item.name.toLowerCase() === name.toLowerCase())
         if (!ws) {
           throw new Error(`session_postman: 未知工位 "${name}"（未配置或未创建）。现有：${all.map((item) => item.name).join('、') || '（无）'}。固定工位请在 profile 的 cordis.patch.yml 里配置；也可以用 action "new_workspace" 新建（需先问用户）。`)
+        }
+
+        // 强制规则：派单前必须先通过连通性测试
+        const lastPing = latestPing(dispatches, ws.sessionId)
+        if (!lastPing || lastPing.pingPassed !== true) {
+          const detail = !lastPing
+            ? '还没有做过连通性测试'
+            : lastPing.status === 'pending'
+              ? `连通性测试 ${lastPing.dispatchId} 还没有结果`
+              : `最近一次连通性测试 ${lastPing.dispatchId} 未通过`
+          throw new Error(`session_postman: 派单前必须先通过连通性测试：工位 "${ws.name}" ${detail}。请先 action "ping"（workstation="${ws.name}"），再 action "check" 查结果；目标回复里出现「${PING_EXPECT}」后，才能 send。`)
         }
 
         // 记下发送前最后的 seq，供 check 判断是否已经跑完
@@ -351,6 +419,24 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
           createdAt: Date.now(),
         })
 
+        // 新会话先做强制连通性测试，通过后才派单
+        let pingRecord
+        try {
+          pingRecord = await pingTo(inner, dispatches, {
+            workstationName: name,
+            sessionId,
+            signal: exec?.signal,
+            baselineSeq: 0,
+          })
+        } catch (error) {
+          throw new Error(`session_postman: 工作区（${canonical}）和新会话（${sessionId}）已创建，但连通性测试发送失败：${error?.message || error}`)
+        }
+        const pinged = await waitForPing(inner, pingRecord, pingTimeoutMs, replyChars)
+        if (pinged.pingPassed !== true) {
+          const why = pinged.error || '目标会话没有按要求回复「会话邮差连通成功」'
+          throw new Error(`session_postman: 工作区（${canonical}）和新会话（${sessionId}）已创建，但连通性测试未通过：${why}。可用 action "check" + dispatch_id="${pingRecord.dispatchId}" 复查；通过后再用 send 派单。`)
+        }
+
         let record
         try {
           record = await dispatchTo(inner, dispatches, {
@@ -448,6 +534,58 @@ async function dispatchTo(inner, dispatches, { workstationName, sessionId, task,
   return record
 }
 
+/** 发送连通性测试消息（原文固定，不做任何改写），并登记一条 kind='ping' 的记录。 */
+async function pingTo(inner, dispatches, { workstationName, sessionId, signal, baselineSeq }) {
+  const requestId = randomUUID()
+  await inner.sessionController.prompt({
+    requestId,
+    sessionId,
+    mode: 'queue',
+    content: [{ type: 'text', text: PING_MESSAGE }],
+  }, signal || new AbortController().signal)
+
+  const record = {
+    dispatchId: `D-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`,
+    kind: 'ping',
+    workstation: workstationName,
+    sessionId,
+    requestId,
+    taskPreview: PING_MESSAGE.replace(/\s+/g, ' ').slice(0, 120),
+    sentAt: Date.now(),
+    baselineSeq,
+    status: 'pending',
+    reply: '',
+    error: '',
+    pingPassed: false,
+    finishedAt: 0,
+  }
+  dispatches.set(record.dispatchId, record)
+  return record
+}
+
+/** 某个会话最近一次 ping 记录（按发送时间）。 */
+function latestPing(dispatches, sessionId) {
+  let latest = null
+  for (const record of dispatches.values()) {
+    if (record.kind !== 'ping' || record.sessionId !== sessionId) continue
+    if (!latest || record.sentAt >= latest.sentAt) latest = record
+  }
+  return latest
+}
+
+/** 轮询等待 ping 结果，最多 timeoutMs 毫秒。 */
+async function waitForPing(inner, record, timeoutMs, replyChars) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await refreshDispatch(inner, record, replyChars)
+    if (record.status === 'done' || record.status === 'error' || record.status === 'unknown') return record
+    if (record.pingPassed === true) return record
+    await new Promise((resolve) => setTimeout(resolve, 800))
+  }
+  if (!record.error) record.error = `连通性测试等待超时（${Math.round(timeoutMs / 1000)} 秒）`
+  return record
+}
+
 function samePath(left, right) {
   const norm = (value) => String(value ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
   return norm(left) === norm(right)
@@ -520,6 +658,8 @@ function publicRecord(record) {
     taskPreview: record.taskPreview,
   }
   if (record.expectationPreview) value.expectationPreview = record.expectationPreview
+  if (record.kind) value.kind = record.kind
+  if (record.kind === 'ping') value.pingPassed = record.pingPassed === true
   if (record.finishedAt) value.finishedAt = record.finishedAt
   if (record.reply) value.reply = record.reply
   if (record.error) value.error = record.error
@@ -590,6 +730,7 @@ async function refreshDispatch(inner, record, replyChars) {
   const kind = reason && typeof reason === 'object' ? reason.kind : undefined
   record.finishedAt = endEvent.time || Date.now()
   record.reply = truncate(reply, replyChars)
+  if (record.kind === 'ping') record.pingPassed = reply.includes(PING_EXPECT)
   if (kind && kind !== 'completed') {
     record.status = 'error'
     record.error = `目标会话这一轮结束原因：${JSON.stringify(reason).slice(0, 200)}`
@@ -598,6 +739,10 @@ async function refreshDispatch(inner, record, replyChars) {
     record.reply = '（这一轮没有文本回复）'
   } else {
     record.status = 'done'
+  }
+  if (record.kind === 'ping' && record.pingPassed !== true) {
+    record.status = 'error'
+    record.error = record.error || `目标会话没有按要求回复「${PING_EXPECT}」`
   }
   return record
 }
