@@ -17,6 +17,8 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import { randomUUID } from 'node:crypto'
+import { mkdir, realpath } from 'node:fs/promises'
+import path from 'node:path'
 
 export const name = 'session-postman'
 
@@ -27,51 +29,69 @@ export const Config = Schema.object({
     description: Schema.string().default('').description('这个工位负责什么'),
   })).default([]).description('固定工位：工作区名 → 已有会话'),
   replyChars: Schema.natural().min(200).max(20000).default(4000).description('返回给主控的回复最多字符数'),
+  baseDir: Schema.string().default('D:\\AI_work_space').description('new_workspace 默认把新工作区建在这个目录下（<baseDir>/<名字>）'),
 })
 
 export function apply(ctx, config) {
-  ctx.inject(['tools', 'sessionController', 'sessionQuery'], (inner) => {
+  ctx.inject(['tools', 'sessionController', 'sessionQuery', 'workspaceRegistry'], (inner) => {
     const dispatches = new Map()
-    ctx.effect(() => inner.tools.register(makeTool(inner, config, dispatches)), 'session-postman.tool')
+    const dynamicWorkstations = new Map()
+    ctx.effect(() => inner.tools.register(makeTool(inner, config, dispatches, dynamicWorkstations)), 'session-postman.tool')
   })
 }
 
 /* -------------------------------- 工具定义 -------------------------------- */
 
-function makeTool(inner, config, dispatches) {
-  const workstations = () => (Array.isArray(config?.workstations) ? config.workstations : [])
-    .map((item) => ({
-      name: String(item?.name ?? '').trim(),
-      sessionId: String(item?.sessionId ?? '').trim(),
-      description: String(item?.description ?? '').trim(),
-    }))
-    .filter((item) => item.name && item.sessionId)
+function makeTool(inner, config, dispatches, dynamicWorkstations) {
+  const workstations = () => {
+    const configured = (Array.isArray(config?.workstations) ? config.workstations : [])
+      .map((item) => ({
+        name: String(item?.name ?? '').trim(),
+        sessionId: String(item?.sessionId ?? '').trim(),
+        description: String(item?.description ?? '').trim(),
+        dynamic: false,
+      }))
+      .filter((item) => item.name && item.sessionId)
+    const created = [...dynamicWorkstations.values()].map((item) => ({ ...item, dynamic: true }))
+    return [...configured, ...created]
+  }
   const replyChars = clampInt(config?.replyChars, 4000, 200, 20000)
 
   return {
     name: 'session_postman',
     description:
-      'Delegate work to fixed "workstation" sessions — existing DSH conversations in other workspaces — and collect their replies asynchronously. '
-      + 'Actions: "list" shows the configured workstations and whether their sessions exist; '
+      'Delegate work to workstation sessions (existing DSH conversations) and collect their replies asynchronously; optionally create a new workspace for a new problem. '
+      + 'Actions: "list" shows configured and dynamically created workstations with their sessions; '
       + '"scan" lists recent user sessions (id, title, cwd, live) so the user can pick session ids for the workstation config; '
-      + '"send" enqueues a task into a configured workstation session and returns immediately with a dispatch id (the target session sees it as a normal user message and runs on its own); '
-      + '"check" reports a dispatch’s status and, once finished, the final assistant reply of that turn. '
-      + 'Each dispatch is async: send first, then check later (or when the user asks). The task text must be self-contained — the target session cannot see this conversation.',
+      + '"send" enqueues a task into a workstation session and returns immediately with a dispatch id (the target session sees it as a normal user message and runs on its own); '
+      + '"check" reports a dispatch’s status and, once finished, the final assistant reply of that turn; '
+      + '"new_workspace" creates a new folder, registers it as a DSH workspace, creates a new session in it, dispatches the task, and remembers the session as a dynamic workstation. '
+      + 'IMPORTANT: never call "new_workspace" without asking the user first. Confirm the workspace name, the full folder path (default <baseDir>/<name>) and the task with the user (for example with ask_user_question); only call it after the user explicitly agrees. Never create folders or workspaces proactively. '
+      + 'Dispatches are async: send/new_workspace first, then check later (or when the user asks). The task text must be self-contained — the target session cannot see this conversation. '
+      + 'Dynamic workstations live in plugin memory and disappear on plugin/DSH restart.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'scan', 'send', 'check'],
-          description: 'list: show configured workstations. scan: list recent user sessions. send: dispatch a task. check: read dispatch status/reply.',
+          enum: ['list', 'scan', 'send', 'check', 'new_workspace'],
+          description: 'list: show workstations. scan: list recent user sessions. send: dispatch a task. check: read dispatch status/reply. new_workspace: ask the user, then create a workspace + session and dispatch.',
         },
         workstation: {
           type: 'string',
-          description: 'For action "send": the configured workstation name to dispatch to.',
+          description: 'For action "send": the workstation name (configured, or created with new_workspace) to dispatch to.',
+        },
+        name: {
+          type: 'string',
+          description: 'For action "new_workspace": the new workspace name (also the workstation name and default folder name). MUST be confirmed with the user before calling.',
+        },
+        path: {
+          type: 'string',
+          description: 'For action "new_workspace": optional absolute folder path; omit to use <baseDir>/<name>. MUST be confirmed with the user before calling.',
         },
         task: {
           type: 'string',
-          description: 'For action "send": the complete task text for the target session. Include all context it needs and the expected output; it cannot see this conversation.',
+          description: 'For action "send" or "new_workspace": the complete task text for the target session. Include all context it needs and the expected output; it cannot see this conversation.',
         },
         dispatch_id: {
           type: 'string',
@@ -97,12 +117,12 @@ function makeTool(inner, config, dispatches) {
       render(_args, value) {
         const lines = []
         if (value.action === 'list') {
-          lines.push(`【会话邮差】固定工位：${value.workstations?.length ?? 0} 个`)
+          lines.push(`【会话邮差】工位：${value.workstations?.length ?? 0} 个`)
           if (!value.workstations?.length) {
-            lines.push('（尚未配置工位。请让用户在 profile 的 cordis.patch.yml 的 session-postman 条目里配置 config.workstations；可先用 action "scan" 查会话 ID。）')
+            lines.push('（尚未配置工位。请让用户在 profile 的 cordis.patch.yml 的 session-postman 条目里配置 config.workstations，或先用 new_workspace 新建；可先用 action "scan" 查会话 ID。）')
           }
           for (const ws of value.workstations || []) {
-            lines.push(`- ${ws.name}${ws.description ? `（${ws.description}）` : ''} → ${ws.sessionId}`)
+            lines.push(`- ${ws.name}${ws.dynamic ? '（动态）' : ''}${ws.description ? `（${ws.description}）` : ''} → ${ws.sessionId}`)
             if (ws.found) lines.push(`    会话：${ws.title || '（无标题）'} | 目录：${ws.cwd || '?'} | ${ws.busy ? '正在跑任务' : ws.live ? '已载入（空闲）' : '未载入（发送时会自动唤醒）'}`)
             else lines.push('    ⚠ 找不到这个会话（会话 id 可能写错或被删除）')
           }
@@ -120,6 +140,13 @@ function makeTool(inner, config, dispatches) {
           lines.push(`  工位：${value.workstation} → 会话 ${value.sessionId}`)
           lines.push(`  任务预览：${value.taskPreview || ''}`)
           lines.push('  （异步：稍后用 action "check" + dispatch_id 查询结果）')
+        } else if (value.action === 'new_workspace') {
+          lines.push('【会话邮差】已新建工作区并派单')
+          lines.push(`  工作区：${value.workspaceTitle}（${value.workspacePath}）`)
+          lines.push(`  工位：${value.workstation}（动态）→ 新会话 ${value.sessionId}`)
+          lines.push(`  派单：${value.dispatchId}`)
+          lines.push(`  任务预览：${value.taskPreview || ''}`)
+          lines.push('  （异步：稍后用 action "check" + dispatch_id 查询结果；新工位在本插件运行期间可用 send 继续派单）')
         } else if (value.action === 'check') {
           lines.push(`【会话邮差】派单查询（${value.dispatches?.length ?? 0} 个）`)
           for (const d of value.dispatches || []) {
@@ -140,8 +167,8 @@ function makeTool(inner, config, dispatches) {
 
     async execute(args, exec) {
       const action = String(args?.action ?? '')
-      if (!['list', 'scan', 'send', 'check'].includes(action)) {
-        throw new Error('session_postman: action must be one of list, scan, send, check')
+      if (!['list', 'scan', 'send', 'check', 'new_workspace'].includes(action)) {
+        throw new Error('session_postman: action must be one of list, scan, send, check, new_workspace')
       }
 
       if (action === 'list') {
@@ -152,6 +179,7 @@ function makeTool(inner, config, dispatches) {
             name: ws.name,
             description: ws.description,
             sessionId: ws.sessionId,
+            dynamic: ws.dynamic === true,
             found: info !== null,
             title: info?.title || '',
             cwd: info?.cwd || '',
@@ -207,7 +235,7 @@ function makeTool(inner, config, dispatches) {
         const ws = all.find((item) => item.name === name)
           || all.find((item) => item.name.toLowerCase() === name.toLowerCase())
         if (!ws) {
-          throw new Error(`session_postman: 未配置的工位 "${name}"。已配置：${all.map((item) => item.name).join('、') || '（无）'}。请在 profile 的 cordis.patch.yml 的 session-postman 条目 config.workstations 里添加。`)
+          throw new Error(`session_postman: 未知工位 "${name}"（未配置或未创建）。现有：${all.map((item) => item.name).join('、') || '（无）'}。固定工位请在 profile 的 cordis.patch.yml 里配置；也可以用 action "new_workspace" 新建（需先问用户）。`)
         }
 
         // 记下发送前最后的 seq，供 check 判断是否已经跑完
@@ -219,33 +247,116 @@ function makeTool(inner, config, dispatches) {
           // 读不到事件就退化为 0
         }
 
-        const requestId = randomUUID()
-        await inner.sessionController.prompt({
-          requestId,
+        const record = await dispatchTo(inner, dispatches, {
+          workstationName: ws.name,
           sessionId: ws.sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: task }],
-        }, exec?.signal || new AbortController().signal)
-
-        const record = {
-          dispatchId: `D-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`,
-          workstation: ws.name,
-          sessionId: ws.sessionId,
-          requestId,
-          taskPreview: task.replace(/\s+/g, ' ').slice(0, 120),
-          sentAt: Date.now(),
+          task,
+          signal: exec?.signal,
           baselineSeq,
-          status: 'pending',
-          reply: '',
-          error: '',
-          finishedAt: 0,
-        }
-        dispatches.set(record.dispatchId, record)
+        })
         return {
           action: 'send',
           accepted: true,
           ...publicRecord(record),
           note: '已异步派单，稍后用 action "check" + dispatch_id 查询结果',
+        }
+      }
+
+      if (action === 'new_workspace') {
+        // 规则：只有在用户明确同意后才能调用（工具说明 + 主控 Skill 都写了）
+        const name = String(args?.name ?? '').trim()
+        const task = String(args?.task ?? '').trim()
+        if (!name) throw new Error('session_postman: action "new_workspace" needs name')
+        if (!task) throw new Error('session_postman: action "new_workspace" needs task')
+        validateWorkspaceName(name)
+
+        const allBefore = workstations()
+        const clash = allBefore.find((item) => item.name.toLowerCase() === name.toLowerCase())
+        if (clash) {
+          throw new Error(`session_postman: 工位名 "${name}" 已被${clash.dynamic ? '动态' : '固定'}工位使用；请换一个名字，或直接用 action "send" 派给 "${clash.name}"。`)
+        }
+
+        const baseDir = String(config?.baseDir ?? '').trim() || 'D:\\AI_work_space'
+        const requestedPath = String(args?.path ?? '').trim()
+        if (requestedPath && !path.isAbsolute(requestedPath)) {
+          throw new Error('session_postman: path 必须是绝对路径（例如 D:\\AI_work_space\\名字）')
+        }
+        const targetPath = requestedPath || path.resolve(baseDir, name)
+        if (/[<>"|?*\u0000-\u001f]/.test(targetPath)) {
+          throw new Error('session_postman: path 含有 Windows 不允许的字符')
+        }
+
+        const existingBefore = await findExistingWorkspace(inner, targetPath)
+        if (existingBefore) {
+          throw new Error(`session_postman: 目录 "${existingBefore.path}" 已经是工作区 "${existingBefore.title}"；请改用现有工作区，或换一个目录。`)
+        }
+
+        try {
+          await mkdir(targetPath, { recursive: true })
+        } catch (error) {
+          throw new Error(`session_postman: 创建目录失败（${targetPath}）：${error?.message || error}`)
+        }
+        let canonical
+        try {
+          canonical = await realpath(targetPath)
+        } catch (error) {
+          throw new Error(`session_postman: 解析目录失败（${targetPath}）：${error?.message || error}`)
+        }
+
+        const existingAfter = (inner.workspaceRegistry.list() || []).find((item) => samePath(item.path, canonical))
+        if (existingAfter) {
+          throw new Error(`session_postman: 目录 "${canonical}" 已经是工作区 "${existingAfter.title}"；请改用现有工作区，或换一个目录。`)
+        }
+
+        let workspace
+        try {
+          workspace = await inner.workspaceRegistry.create(canonical, name)
+        } catch (error) {
+          throw new Error(`session_postman: 注册工作区失败：${error?.message || error}`)
+        }
+
+        let sessionId
+        try {
+          const created = await inner.sessionController.create({ workspaceId: workspace.id })
+          sessionId = created?.sessionId
+        } catch (error) {
+          throw new Error(`session_postman: 工作区已创建（${canonical}），但新建会话失败：${error?.message || error}`)
+        }
+        if (!sessionId) {
+          throw new Error(`session_postman: 工作区已创建（${canonical}），但没有拿到新会话 id`)
+        }
+
+        dynamicWorkstations.set(name, {
+          name,
+          sessionId,
+          workspaceId: workspace.id,
+          workspacePath: canonical,
+          description: '',
+          createdAt: Date.now(),
+        })
+
+        let record
+        try {
+          record = await dispatchTo(inner, dispatches, {
+            workstationName: name,
+            sessionId,
+            task,
+            signal: exec?.signal,
+            baselineSeq: 0,
+          })
+        } catch (error) {
+          throw new Error(`session_postman: 工作区（${canonical}）和新会话（${sessionId}）已创建，但派单失败：${error?.message || error}`)
+        }
+
+        return {
+          action: 'new_workspace',
+          accepted: true,
+          workspaceId: workspace.id,
+          workspaceTitle: workspace.title || name,
+          workspacePath: canonical,
+          workstation: name,
+          ...publicRecord(record),
+          note: '已新建工作区并异步派单；新工位在插件运行期间可用 send 继续派单，稍后用 check 查结果',
         }
       }
 
@@ -275,6 +386,56 @@ function clampInt(value, fallback, min, max) {
   const number = Number(value)
   if (!Number.isFinite(number)) return fallback
   return Math.min(max, Math.max(min, Math.round(number)))
+}
+
+/** 往某个会话写入一条用户消息，并登记一条派单记录。 */
+async function dispatchTo(inner, dispatches, { workstationName, sessionId, task, signal, baselineSeq }) {
+  const requestId = randomUUID()
+  await inner.sessionController.prompt({
+    requestId,
+    sessionId,
+    mode: 'queue',
+    content: [{ type: 'text', text: task }],
+  }, signal || new AbortController().signal)
+
+  const record = {
+    dispatchId: `D-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`,
+    workstation: workstationName,
+    sessionId,
+    requestId,
+    taskPreview: task.replace(/\s+/g, ' ').slice(0, 120),
+    sentAt: Date.now(),
+    baselineSeq,
+    status: 'pending',
+    reply: '',
+    error: '',
+    finishedAt: 0,
+  }
+  dispatches.set(record.dispatchId, record)
+  return record
+}
+
+function samePath(left, right) {
+  const norm = (value) => String(value ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  return norm(left) === norm(right)
+}
+
+async function findExistingWorkspace(inner, targetPath) {
+  const list = inner.workspaceRegistry.list() || []
+  let canonical = targetPath
+  try {
+    canonical = await realpath(targetPath)
+  } catch {
+    // 目录可能还不存在，直接按原路径比较
+  }
+  return list.find((item) => samePath(item.path, canonical)) || null
+}
+
+function validateWorkspaceName(name) {
+  if (name === '.' || name === '..') throw new Error('session_postman: 工作区名不能是 . 或 ..')
+  if (/[<>:"/\\|?*\u0000-\u001f]/.test(name)) throw new Error('session_postman: 工作区名不能包含 < > : " / \\ | ? * 或控制字符')
+  if (/[. ]$/.test(name)) throw new Error('session_postman: 工作区名不能以点或空格结尾')
+  if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(name)) throw new Error('session_postman: 工作区名不能是 Windows 保留名（CON、PRN、AUX、NUL 等）')
 }
 
 function titleOf(observation) {
