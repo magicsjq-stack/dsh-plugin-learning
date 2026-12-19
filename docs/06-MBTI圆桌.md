@@ -111,3 +111,10 @@
 - 注意：客户端包在 package.json 的 `dsh.client.inject` 里加了
   `@deepseek-ai/dsh-client-ui-sidebar-right`，模块 `inject` 列表加了 `sidebarRight`、`sidebarRightTabs`。
 - 同样需要 Ctrl+R 刷新页面加载新客户端代码。
+
+### 踩坑：`snapshot.nodes` 不是 Map
+
+`useChat` 快照里的 `nodes` 是 `ChatNodeStore`（有 `get(key)`、`values()`，**没有 `forEach`**）；
+面板一开始对它调用 `forEach`，加载时就抛错，表现为“点右侧 MBTI 什么也看不到”。
+正确做法：按 `snapshot.order`（节点 key 的顺序列表）遍历，再用 `snapshot.nodes.get(key)` 取节点。
+徽章那边本来就是 `get()`，所以没受影响。

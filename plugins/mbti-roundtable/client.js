@@ -69,12 +69,16 @@ window.__ModuleLoader__.load({
     /** 整个会话里的评分（最近一次）和所有圆桌记录。 */
     function collectSessionData(snapshot) {
       const found = { ratings: [], meetings: [] }
-      snapshot.nodes.forEach((node) => {
-        if (!node || node.kind !== 'tool-call') return
+      // snapshot.nodes 是 ChatNodeStore（不是 Map）：没有 forEach，只能 get(key)。
+      // snapshot.order 是全部节点 key 的顺序列表。
+      const keys = Array.isArray(snapshot.order) ? snapshot.order : []
+      for (const key of keys) {
+        const node = snapshot.nodes.get(key)
+        if (!node || node.kind !== 'tool-call') continue
         const root = node.data && node.data.root
-        if (!root || root.kind !== 'tool-result') return
+        if (!root || root.kind !== 'tool-result') continue
         pushMeta(found, root.meta)
-      })
+      }
       return JSON.stringify({
         rating: found.ratings.length ? found.ratings[found.ratings.length - 1] : null,
         meetings: found.meetings,
