@@ -24,6 +24,7 @@
 
 - `workstations`：**工位名 → 会话 id**（必填）。
 - `replyChars`：返回给主控的回复最多保留多少字（默认 4000）。
+- 改完配置后要**重新加载插件**（插件管理里禁用再启用，或重启 DSH）才会生效。
 - 不知道会话 id？在对话里让 AI 调用 `session_postman` 的 `action: "scan"`，它会列出最近的非子智能体会话（标题、目录、id、是否运行中）。
 
 ## 工具 `session_postman`
