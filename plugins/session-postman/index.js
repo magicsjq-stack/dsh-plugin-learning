@@ -67,6 +67,7 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
       + '"check" reports a dispatch’s status and, once finished, the final assistant reply of that turn; '
       + '"new_workspace" creates a new folder, registers it as a DSH workspace, creates a new session in it, dispatches the task, and remembers the session as a dynamic workstation. '
       + 'IMPORTANT: never call "new_workspace" without asking the user first. Confirm the workspace name, the full folder path (default <baseDir>/<name>) and the task with the user (for example with ask_user_question); only call it after the user explicitly agrees. Never create folders or workspaces proactively. '
+      + 'IMPORTANT: before any "send" or "new_workspace", agree with the user on the deliverable, how far to go (plan/outline only vs draft vs full deliverable), what NOT to do, and the acceptance criteria; put that confirmed requirement in the `expectation` argument. Never upgrade “just a plan” into a full implementation on your own. '
       + 'Dispatches are async: send/new_workspace first, then check later (or when the user asks). The task text must be self-contained — the target session cannot see this conversation. '
       + 'Dynamic workstations live in plugin memory and disappear on plugin/DSH restart.',
     parameters: {
@@ -80,6 +81,10 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
         workstation: {
           type: 'string',
           description: 'For action "send": the workstation name (configured, or created with new_workspace) to dispatch to.',
+        },
+        expectation: {
+          type: 'string',
+          description: 'For action "send" or "new_workspace" (required): the requirement you confirmed with the user — deliverable form, how far to go (plan only / outline / draft / full deliverable), what NOT to do, and acceptance criteria. Ask the user first; do not invent it.',
         },
         name: {
           type: 'string',
@@ -138,6 +143,7 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
         } else if (value.action === 'send') {
           lines.push(`【会话邮差】已派单：${value.dispatchId}`)
           lines.push(`  工位：${value.workstation} → 会话 ${value.sessionId}`)
+          if (value.expectationPreview) lines.push(`  确认的要求：${value.expectationPreview}`)
           lines.push(`  任务预览：${value.taskPreview || ''}`)
           lines.push('  （异步：稍后用 action "check" + dispatch_id 查询结果）')
         } else if (value.action === 'new_workspace') {
@@ -145,6 +151,7 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
           lines.push(`  工作区：${value.workspaceTitle}（${value.workspacePath}）`)
           lines.push(`  工位：${value.workstation}（动态）→ 新会话 ${value.sessionId}`)
           lines.push(`  派单：${value.dispatchId}`)
+          if (value.expectationPreview) lines.push(`  确认的要求：${value.expectationPreview}`)
           lines.push(`  任务预览：${value.taskPreview || ''}`)
           lines.push('  （异步：稍后用 action "check" + dispatch_id 查询结果；新工位在本插件运行期间可用 send 继续派单）')
         } else if (value.action === 'check') {
@@ -229,8 +236,12 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
       if (action === 'send') {
         const name = String(args?.workstation ?? '').trim()
         const task = String(args?.task ?? '').trim()
+        const expectation = String(args?.expectation ?? '').trim()
         if (!name) throw new Error('session_postman: action "send" needs workstation')
         if (!task) throw new Error('session_postman: action "send" needs task')
+        if (!expectation) {
+          throw new Error('session_postman: action "send" needs expectation —— 先和用户确认交付物、做到什么程度、不做什么、验收标准（用 ask_user_question 问），再传进来。')
+        }
         const all = workstations()
         const ws = all.find((item) => item.name === name)
           || all.find((item) => item.name.toLowerCase() === name.toLowerCase())
@@ -251,6 +262,7 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
           workstationName: ws.name,
           sessionId: ws.sessionId,
           task,
+          expectation,
           signal: exec?.signal,
           baselineSeq,
         })
@@ -266,8 +278,12 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
         // 规则：只有在用户明确同意后才能调用（工具说明 + 主控 Skill 都写了）
         const name = String(args?.name ?? '').trim()
         const task = String(args?.task ?? '').trim()
+        const expectation = String(args?.expectation ?? '').trim()
         if (!name) throw new Error('session_postman: action "new_workspace" needs name')
         if (!task) throw new Error('session_postman: action "new_workspace" needs task')
+        if (!expectation) {
+          throw new Error('session_postman: action "new_workspace" needs expectation —— 先和用户确认交付物、做到什么程度、不做什么、验收标准（用 ask_user_question 问），再传进来。')
+        }
         validateWorkspaceName(name)
 
         const allBefore = workstations()
@@ -341,6 +357,7 @@ function makeTool(inner, config, dispatches, dynamicWorkstations) {
             workstationName: name,
             sessionId,
             task,
+            expectation,
             signal: exec?.signal,
             baselineSeq: 0,
           })
@@ -388,14 +405,29 @@ function clampInt(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.round(number)))
 }
 
+/** 把任务和用户确认的要求拼成发给目标会话的用户消息。 */
+function buildWorkerTask(task, expectation) {
+  return `【用户确认的交付要求】
+${expectation}
+
+【任务正文】
+${task}
+
+【执行须知】
+- 严格按上面的交付要求做：只做到确认的程度，不要自行升级范围（例如只要求“出方案/提纲”时，不要写文件、改代码、生成图或成品）。
+- 如果要求不清楚或需要超出范围，先停下来把具体问题列清楚，不要猜着开工。
+- 如果任务较大，先交最小可检查版本，等用户确认后再继续。`
+}
+
 /** 往某个会话写入一条用户消息，并登记一条派单记录。 */
-async function dispatchTo(inner, dispatches, { workstationName, sessionId, task, signal, baselineSeq }) {
+async function dispatchTo(inner, dispatches, { workstationName, sessionId, task, expectation, signal, baselineSeq }) {
   const requestId = randomUUID()
+  const requirement = String(expectation ?? '').trim()
   await inner.sessionController.prompt({
     requestId,
     sessionId,
     mode: 'queue',
-    content: [{ type: 'text', text: task }],
+    content: [{ type: 'text', text: buildWorkerTask(task, requirement) }],
   }, signal || new AbortController().signal)
 
   const record = {
@@ -404,6 +436,7 @@ async function dispatchTo(inner, dispatches, { workstationName, sessionId, task,
     sessionId,
     requestId,
     taskPreview: task.replace(/\s+/g, ' ').slice(0, 120),
+    expectationPreview: requirement.replace(/\s+/g, ' ').slice(0, 160),
     sentAt: Date.now(),
     baselineSeq,
     status: 'pending',
@@ -486,6 +519,7 @@ function publicRecord(record) {
     sentAt: record.sentAt,
     taskPreview: record.taskPreview,
   }
+  if (record.expectationPreview) value.expectationPreview = record.expectationPreview
   if (record.finishedAt) value.finishedAt = record.finishedAt
   if (record.reply) value.reply = record.reply
   if (record.error) value.error = record.error

@@ -29,7 +29,7 @@
 | 6 | 实战 + 发布 | 端到端流程、打包上架 | — | ⬜ 待开始 |
 | 实战 | [中文步骤说明 + 证据徽章](docs/05-中文步骤与证据徽章.md) | 系统提示段、列表插槽、`useChat` 标准属性、locale 服务 | `plugins/zh-evidence` | ✅ 已安装 |
 | 实战 | [MBTI 圆桌：两段式 + 可解释打分](docs/06-MBTI圆桌.md) | `ctx.llm.stream` 并行调用、维度公式打分、工具 `output` 契约、圆桌会议、聊天徽章、右侧栏页面 | `plugins/mbti-roundtable` | ✅ 0.2.1 已安装（徽章/面板待页面刷新） |
-| 实战 | [会话邮差：异步派单到已有会话](docs/07-会话邮差.md) | `sessionController.prompt`、`sessionQuery` 事件查询、异步派单、新建工作区 | `plugins/session-postman` | ✅ v0.2.0 冒烟通过（new_workspace） |
+| 实战 | [会话邮差：异步派单到已有会话](docs/07-会话邮差.md) | `sessionController.prompt`、`sessionQuery` 事件查询、新建工作区、派单前需求对齐（expectation） | `plugins/session-postman` | ✅ v0.2.1 冒烟通过 |
 
 > 状态：✅ 已完成　🚧 进行中　⬜ 待开始。每完成一课提交一次 commit。
 
