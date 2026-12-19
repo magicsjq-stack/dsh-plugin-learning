@@ -1,6 +1,6 @@
 {
   "name": "@local/zh-evidence",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "让工具步骤说明用中文写，并在每条回答末尾显示本轮的工具证据徽章。",

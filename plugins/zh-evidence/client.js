@@ -1,12 +1,9 @@
 /**
  * 中文证据徽章 —— Client 端（跑在界面里）。
  *
- * 在每条回答的末尾（回合尾部插槽 conversation.chat.turnTail）加一枚小徽章，
- * 告诉用户这一轮回答有没有工具调用作为依据：
- *
- *   有工具依据   ：本轮至少有一次工具调用成功返回
- *   仅模型推断   ：本轮没有调用任何工具
- *   工具调用均失败 / 工具调用未完成：调用了但没有可用结果
+ * 在每条回答的末尾（回合尾部插槽 conversation.chat.turnTail）加一枚小徽章：
+ *   客观统计本轮的工具调用次数、成功/失败/进行中；
+ *   点击徽章可展开明细：每条调用的类别、状态、说明文字。
  *
  * 它只读会话里的工具调用记录，不联网、不发额外模型请求。
  */
@@ -19,38 +16,50 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const NS = 'zh-evidence'
 
-    // 本插件用到的界面文案。DSH 要求至少提供 zh 和 en 两套。
+    // 界面文案。DSH 要求至少提供 zh 和 en 两套。
     const zh = {
-      'badge.ok': '有工具依据',
-      'badge.none': '无工具调用 · 仅模型推断',
-      'badge.failed': '工具调用均失败 · 未经核实',
-      'badge.pending': '工具尚未返回 · 暂无依据',
-      'count.read': '读取 {n}',
-      'count.run': '命令 {n}',
-      'count.web': '联网 {n}',
-      'count.write': '写入 {n}',
-      'count.sub': '子任务 {n}',
-      'count.other': '工具 {n}',
-      'count.failed': '失败 {n}',
-      'badge.tip': '根据本轮会话中的工具调用自动统计：只表示有没有借助工具，不代表结论一定正确。',
+      'badge.none': '本轮无工具调用 · 仅模型推断',
+      'badge.total': '本轮工具调用 {n} 次',
+      'badge.okCount': '成功 {n}',
+      'badge.failCount': '失败 {n}',
+      'badge.pendingCount': '进行中 {n}',
+      'badge.tip': '根据本轮会话中的工具调用自动统计：只表示有没有借助工具，不代表结论一定正确。点击查看明细。',
+      'detail.title': '本轮工具调用明细',
+      'detail.category.read': '读取',
+      'detail.category.run': '命令',
+      'detail.category.web': '联网',
+      'detail.category.write': '写入',
+      'detail.category.sub': '子任务',
+      'detail.category.other': '工具',
+      'detail.state.ok': '成功',
+      'detail.state.failed': '失败',
+      'detail.state.pending': '进行中',
+      'detail.toggleShow': '展开明细',
+      'detail.toggleHide': '收起明细',
     }
 
     const en = {
-      'badge.ok': 'Tool-backed',
-      'badge.none': 'No tool calls · model inference only',
-      'badge.failed': 'All tool calls failed · unverified',
-      'badge.pending': 'Tool result pending · no evidence yet',
-      'count.read': 'read {n}',
-      'count.run': 'command {n}',
-      'count.web': 'web {n}',
-      'count.write': 'write {n}',
-      'count.sub': 'subtask {n}',
-      'count.other': 'tool {n}',
-      'count.failed': 'failed {n}',
-      'badge.tip': 'Computed from this turn’s tool calls. It only shows whether tools were used, not whether the answer is correct.',
+      'badge.none': 'No tool calls this turn · model inference only',
+      'badge.total': 'Tool calls this turn: {n}',
+      'badge.okCount': '{n} succeeded',
+      'badge.failCount': '{n} failed',
+      'badge.pendingCount': '{n} running',
+      'badge.tip': 'Computed from this turn’s tool calls. It only shows whether tools were used, not whether the answer is correct. Click for details.',
+      'detail.title': 'Tool calls this turn',
+      'detail.category.read': 'read',
+      'detail.category.run': 'command',
+      'detail.category.web': 'web',
+      'detail.category.write': 'write',
+      'detail.category.sub': 'subtask',
+      'detail.category.other': 'tool',
+      'detail.state.ok': 'ok',
+      'detail.state.failed': 'failed',
+      'detail.state.pending': 'running',
+      'detail.toggleShow': 'Show details',
+      'detail.toggleHide': 'Hide details',
     }
 
-    /** 把工具名归到几类，方便在徽章上显示。 */
+    /** 把工具名归到几类。 */
     function classifyTool(name) {
       if (name === 'read' || name === 'read_image' || name === 'grep' || name === 'glob' || name.endsWith('_inspect')) return 'read'
       if (name === 'bash' || name === 'pwsh' || name === 'exec_command' || name === 'write_stdin' || name === 'run_code' || name.startsWith('terminal_')) return 'run'
@@ -60,14 +69,78 @@ window.__ModuleLoader__.load({
       return 'other'
     }
 
+    // 从工具参数里取一句简短说明时，按这个顺序找第一个有内容的字段
+    const DETAIL_KEYS = [
+      'title', 'description', 'objective', 'task', 'task_name', 'name', 'question',
+      'prompt', 'message', 'command', 'cmd', 'query', 'queries', 'pattern', 'url', 'uri',
+      'file_path', 'path', 'target',
+    ]
+
+    function shortText(value, max) {
+      if (typeof value !== 'string') return ''
+      const text = value.replace(/\s+/g, ' ').trim()
+      if (!text) return ''
+      return text.length > max ? text.slice(0, max - 1) + '…' : text
+    }
+
+    function pickText(value) {
+      if (typeof value === 'string') return shortText(value, 120)
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item && typeof item === 'object') {
+            const text = pickText(item.question ?? item.title ?? item.name ?? item.text ?? item.description)
+            if (text) return text
+          } else if (typeof item === 'string') {
+            const text = shortText(item, 120)
+            if (text) return text
+          }
+        }
+      }
+      return ''
+    }
+
+    /** 从一条工具调用的参数里取出用于展示的那句话。 */
+    function labelOf(root) {
+      // 1) 已结束的调用通常保留了原始参数 JSON
+      const raw = (root.call && root.call.argsRaw) || root.argsRaw
+      if (typeof raw === 'string' && raw.trim()) {
+        try {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object') {
+            for (const key of DETAIL_KEYS) {
+              const text = pickText(parsed[key])
+              if (text) return text
+            }
+          }
+        } catch {
+          // 参数还在流式输出、不是完整 JSON，往下走
+        }
+      }
+      // 2) 否则用参数读取器逐字段看
+      const args = root.args
+      if (args && typeof args.has === 'function') {
+        for (const key of DETAIL_KEYS) {
+          try {
+            if (!args.has(key)) continue
+            const text = pickText(args.value(key))
+            if (text) return text
+          } catch {
+            // 某个字段读不了就算了
+          }
+        }
+      }
+      return ''
+    }
+
     /**
-     * 统计某一回合里的工具调用。
-     * 返回一个以逗号分隔的字符串（原始值，便于 useChat 比较）：
-     *   ok, failed, pending, read, run, web, write, sub, other
+     * 统计某一回合里的工具调用，返回一段 JSON 字符串。
+     * 故意返回字符串：useChat 的选择器用值比较，字符串是最稳定的。
      */
     function summarizeTurn(snapshot, turnNumber) {
       const keys = snapshot.locations.getTurn(turnNumber)
       if (!keys || keys.length === 0) return ''
+
+      const items = []
       const counts = { read: 0, run: 0, web: 0, write: 0, sub: 0, other: 0 }
       let ok = 0
       let failed = 0
@@ -80,93 +153,152 @@ window.__ModuleLoader__.load({
         if (!root) continue
 
         const name = String(root.name || (root.call && root.call.name) || '')
-        counts[classifyTool(name)] += 1
+        const category = classifyTool(name)
+        counts[category] += 1
 
+        let state = 'pending'
         if (root.kind === 'tool-result') {
-          if (root.isError === true) failed += 1
-          else ok += 1
-        } else {
-          pending += 1
+          state = root.isError === true ? 'failed' : 'ok'
         }
+        if (state === 'ok') ok += 1
+        else if (state === 'failed') failed += 1
+        else pending += 1
+
+        const error = state === 'failed' && root.error
+          ? shortText(String(root.error.reason || root.error.code || root.error.name || ''), 80)
+          : ''
+
+        items.push({ name: shortText(name, 40), category, state, label: labelOf(root), error })
       }
 
-      return [ok, failed, pending, counts.read, counts.run, counts.web, counts.write, counts.sub, counts.other].join(',')
+      return JSON.stringify({ ok, failed, pending, counts, items })
+    }
+
+    const DOT_COLORS = {
+      ok: '#2f9e5f',
+      failed: '#d1483f',
+      pending: '#c98a12',
+      neutral: '#8b8f98',
+    }
+
+    function dotStyle(tone) {
+      return { width: '6px', height: '6px', borderRadius: '50%', background: DOT_COLORS[tone] || DOT_COLORS.neutral, flex: 'none' }
     }
 
     /** 回合尾部的徽章组件。useChat 和 t 由 DSH 作为标准属性注入。 */
     function EvidenceTail(props) {
       const { turn, useChat, t } = props
+      const [open, setOpen] = React.useState(false)
       const turnNumber = turn && typeof turn.turn === 'number' ? turn.turn : -1
-      const summary = useChat((snapshot) => summarizeTurn(snapshot, turnNumber))
-      if (!summary) return null
+      const raw = useChat((snapshot) => summarizeTurn(snapshot, turnNumber))
+      if (!raw) return null
 
-      const values = summary.split(',').map(Number)
-      const ok = values[0]
-      const failed = values[1]
-      const pending = values[2]
-      const read = values[3]
-      const run = values[4]
-      const web = values[5]
-      const write = values[6]
-      const sub = values[7]
-      const other = values[8]
-      const total = ok + failed + pending
-
-      let label
-      let tone
-      if (total === 0) {
-        label = t('badge.none')
-        tone = 'neutral'
-      } else if (ok > 0) {
-        label = t('badge.ok')
-        tone = 'ok'
-      } else if (pending > 0) {
-        label = t('badge.pending')
-        tone = 'warn'
-      } else {
-        label = t('badge.failed')
-        tone = 'bad'
+      let data
+      try {
+        data = JSON.parse(raw)
+      } catch {
+        return null
       }
 
-      const parts = []
-      if (read) parts.push(t('count.read', { n: read }))
-      if (run) parts.push(t('count.run', { n: run }))
-      if (web) parts.push(t('count.web', { n: web }))
-      if (write) parts.push(t('count.write', { n: write }))
-      if (sub) parts.push(t('count.sub', { n: sub }))
-      if (other) parts.push(t('count.other', { n: other }))
-      if (failed) parts.push(t('count.failed', { n: failed }))
-      const counts = parts.join(' · ')
+      const total = data.ok + data.failed + data.pending
+      const pillBase = {
+        display: 'inline-flex',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '6px',
+        alignSelf: 'flex-start',
+        padding: '2px 10px',
+        borderRadius: '999px',
+        border: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))',
+        background: 'var(--dsw-alias-card-fill, transparent)',
+        color: 'var(--dsw-alias-label-secondary, inherit)',
+        fontSize: '12px',
+        lineHeight: '18px',
+        fontFamily: 'inherit',
+      }
 
-      const dot = tone === 'ok' ? '#2f9e5f' : tone === 'warn' ? '#c98a12' : tone === 'bad' ? '#d1483f' : '#8b8f98'
+      // 没有任何工具调用：只是一句话，不可展开
+      if (total === 0) {
+        return h(
+          'div',
+          {
+            title: t('badge.tip'),
+            'data-zh-evidence': 'neutral',
+            style: Object.assign({}, pillBase, { margin: '6px 0 0' }),
+          },
+          h('span', { 'aria-hidden': true, style: dotStyle('neutral') }),
+          h('span', null, t('badge.none')),
+        )
+      }
 
-      return h(
+      const tone = data.ok > 0 ? 'ok' : data.pending > 0 ? 'pending' : 'failed'
+      const parts = [t('badge.total', { n: total })]
+      if (data.ok) parts.push(t('badge.okCount', { n: data.ok }))
+      if (data.failed) parts.push(t('badge.failCount', { n: data.failed }))
+      if (data.pending) parts.push(t('badge.pendingCount', { n: data.pending }))
+
+      const button = h(
+        'button',
+        {
+          type: 'button',
+          title: t('badge.tip'),
+          'aria-expanded': open,
+          'aria-label': open ? t('detail.toggleHide') : t('detail.toggleShow'),
+          'data-zh-evidence': tone,
+          onClick: () => setOpen((value) => !value),
+          style: Object.assign({}, pillBase, { cursor: 'pointer', textAlign: 'left' }),
+        },
+        h('span', { 'aria-hidden': true, style: dotStyle(tone) }),
+        h('span', null, parts.join(' · ')),
+        h('span', { 'aria-hidden': true, style: { opacity: 0.6, fontSize: '10px' } }, open ? '▲' : '▼'),
+      )
+
+      if (!open) {
+        return h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', margin: '6px 0 0' } }, button)
+      }
+
+      const list = h(
+        'ul',
+        { style: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '4px' } },
+        data.items.map((item, index) => h(
+          'li',
+          {
+            key: index,
+            style: { display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: '6px' },
+          },
+          h('span', { 'aria-hidden': true, style: Object.assign({ marginTop: '6px' }, dotStyle(item.state)) }),
+          h('span', { style: { opacity: 0.8, flex: 'none' } }, t('detail.category.' + item.category)),
+          h('span', { style: { flex: 'none' } }, t('detail.state.' + item.state)),
+          h('span', { style: { wordBreak: 'break-word' } }, item.label || item.name),
+          item.error ? h('span', { style: { opacity: 0.7 } }, '（' + item.error + '）') : null,
+        )),
+      )
+
+      const panel = h(
         'div',
         {
-          title: t('badge.tip'),
-          'data-zh-evidence': tone,
+          role: 'region',
+          'aria-label': t('detail.title'),
           style: {
-            display: 'inline-flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '6px',
-            alignSelf: 'flex-start',
-            margin: '6px 0 0',
-            padding: '2px 10px',
-            borderRadius: '999px',
-            border: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))',
+            marginTop: '4px',
+            padding: '6px 10px',
+            borderRadius: '8px',
+            border: '0.5px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))',
             background: 'var(--dsw-alias-card-fill, transparent)',
             color: 'var(--dsw-alias-label-secondary, inherit)',
             fontSize: '12px',
             lineHeight: '18px',
           },
         },
-        h('span', {
-          'aria-hidden': true,
-          style: { width: '6px', height: '6px', borderRadius: '50%', background: dot, flex: 'none' },
-        }),
-        h('span', null, label),
-        counts ? h('span', { style: { opacity: 0.75 } }, ' · ' + counts) : null,
+        h('div', { style: { opacity: 0.7, marginBottom: '4px' } }, t('detail.title')),
+        list,
+      )
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', margin: '6px 0 0' } },
+        button,
+        panel,
       )
     }
 
