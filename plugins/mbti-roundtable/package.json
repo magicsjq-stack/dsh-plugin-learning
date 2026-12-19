@@ -1,6 +1,6 @@
 {
   "name": "@local/mbti-roundtable",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "MBTI 圆桌：用可解释的六维打分给 16 型人格排匹配度，再让排名靠前的人格各自独立分析同一件事；支持圆桌会议与聊天徽章。",
@@ -27,7 +27,8 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-chat"
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
       ]
     }
   },

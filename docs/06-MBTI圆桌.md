@@ -97,3 +97,17 @@
 - 冒烟：评分 6 次调用 + meta 完整；圆桌复用 5 次 / 无缓存回退 7 次；单人失败隔离；假 React 渲染徽章 + 按钮写入输入框通过。
 - 真机（研究生工作）：评分 6 次 → 圆桌复用细析 5 次（ENTJ、INTJ 主讲；ENTP、ENFJ、INFP 评议），全部有内容。
 - 用户侧验证：刷新页面后徽章显示、展开、点击“开圆桌会议”。
+
+## 八、v0.2.1：右侧栏 MBTI 页面
+
+- 右侧栏标签页类型：`ctx.sidebarRightTabs.register({ id, kind: 'mbti', title, guide })`；
+  页面主体用 `ctx.slots.register({ name: 'sidebar.right.pane.tab', key: <id> })`（key 必须是标签类型的 id）；
+  打开：`ctx.sidebarRight.openTab('mbti')`（未展开时先 `toggleExpanded()`）。
+- 引导页入口：`guide: [{ id, order, title, description }]`，右侧栏「+」里会出现条目。
+- 面板读取整段会话的 meta（`useChat` 里遍历 `snapshot.nodes`），显示：
+  最近一次评分（需求、16 型排名、**细析全文**，点 `<details>` 展开）+ 全部圆桌记录 + 开圆桌按钮。
+- 为让面板能显示细析，给 `presentationMeta` 增加了 `details`（5 段细析文本）。
+- 徽章上新增“打开 MBTI 面板”按钮（注册 `inject` 返回 `openPanel`，闭包调右侧栏服务）。
+- 注意：客户端包在 package.json 的 `dsh.client.inject` 里加了
+  `@deepseek-ai/dsh-client-ui-sidebar-right`，模块 `inject` 列表加了 `sidebarRight`、`sidebarRightTabs`。
+- 同样需要 Ctrl+R 刷新页面加载新客户端代码。

@@ -138,6 +138,17 @@ function makeTool(llm, config, ratings) {
           ranking: value.ranking || [],
           selected: value.selected || [],
           guardAdded: value.guardAdded || '',
+          details: (value.details || []).map((detail) => {
+            const row = {
+              type: detail.type,
+              nickname: detail.nickname,
+              score: detail.score,
+              guard: detail.guard === true,
+            }
+            if (typeof detail.analysis === 'string' && detail.analysis) row.analysis = detail.analysis
+            if (typeof detail.error === 'string' && detail.error) row.error = detail.error
+            return row
+          }),
         }
       },
     },

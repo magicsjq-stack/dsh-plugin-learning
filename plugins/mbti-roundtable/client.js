@@ -1,11 +1,15 @@
 /**
  * MBTI 圆桌 —— Client 端（跑在界面里）。
  *
- * 在每条回答的末尾（conversation.chat.turnTail）加徽章：
- *   - 本轮调用过 mbti_roundtable：显示评分徽章（前 3 名），点开看六维需求 + 16 型条形图 + “开圆桌会议”按钮；
- *   - 本轮调用过 mbti_roundtable_meeting：显示圆桌徽章，点开看评议与回应。
+ * 两个界面贡献：
+ *   1) 回合尾徽章（conversation.chat.turnTail）：
+ *      - 本轮调用过 mbti_roundtable：评分徽章，点开看六维需求 + 16 型条形图 + 按钮；
+ *      - 本轮调用过 mbti_roundtable_meeting：圆桌徽章，点开看评议与回应。
+ *   2) 右侧栏「MBTI 圆桌」页面（sidebarRightTabs + sidebar.right.pane.tab）：
+ *      - 当前会话最近一次评分（需求、16 型排名、细析全文）+ 全部圆桌记录；
+ *      - 「开圆桌会议」按钮；从徽章或右侧栏引导页均可打开。
  *
- * 数据来自工具结果的 presentationMeta（结构化数据），不额外请求模型。
+ * 数据全部来自工具结果的 presentationMeta（meta），不额外请求模型。
  */
 
 window.__ModuleLoader__.load({
@@ -14,6 +18,8 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    const TAB_ID = '@local/mbti-roundtable'
+    const TAB_KIND = 'mbti'
 
     const COLORS = {
       key: '#4c8bf5',
@@ -32,7 +38,15 @@ window.__ModuleLoader__.load({
       return text.length > limit ? `${text.slice(0, limit)}…` : text
     }
 
-    /** 从本轮聊天快照里读出 MBTI 工具结果的 meta（结构化数据）。 */
+    /* ------------------------------ 数据结构/动作 ------------------------------ */
+
+    function pushMeta(out, meta) {
+      if (!meta || typeof meta !== 'object') return
+      if (meta.kind === 'mbti-rating') out.ratings.push(meta)
+      else if (meta.kind === 'mbti-meeting') out.meetings.push(meta)
+    }
+
+    /** 本轮里出现的评分 / 圆桌 meta。 */
     function extractTurnData(snapshot, turnNumber) {
       const keys = snapshot.locations.getTurn(turnNumber)
       if (!keys || keys.length === 0) return ''
@@ -51,6 +65,46 @@ window.__ModuleLoader__.load({
       if (!rating && !meeting) return ''
       return JSON.stringify({ rating, meeting })
     }
+
+    /** 整个会话里的评分（最近一次）和所有圆桌记录。 */
+    function collectSessionData(snapshot) {
+      const found = { ratings: [], meetings: [] }
+      snapshot.nodes.forEach((node) => {
+        if (!node || node.kind !== 'tool-call') return
+        const root = node.data && node.data.root
+        if (!root || root.kind !== 'tool-result') return
+        pushMeta(found, root.meta)
+      })
+      return JSON.stringify({
+        rating: found.ratings.length ? found.ratings[found.ratings.length - 1] : null,
+        meetings: found.meetings,
+      })
+    }
+
+    function buildMeetingPrompt(meta) {
+      const ranking = Array.isArray(meta.ranking) ? meta.ranking : []
+      const selected = Array.isArray(meta.selected) ? meta.selected : []
+      const selectedSet = new Set(selected)
+      const ordered = ranking.filter((item) => selectedSet.has(item.type)).map((item) => item.type)
+      const list = ordered.length ? ordered : selected
+      return '请调用 mbti_roundtable_meeting 工具，围绕下面这个话题开 MBTI 圆桌会议：\n\n'
+        + `topic：${meta.topic}\n`
+        + `participants：${list.join(', ')}\n\n`
+        + '要求：复用最近一次评分里的细析，按工具规则进行圆桌（主讲 + 评议 + 回应），最后用中文写会议总结：共识、分歧、建议。'
+    }
+
+    function startMeeting(inputActions, meta) {
+      if (!inputActions || typeof inputActions.setDraft !== 'function') return false
+      try {
+        inputActions.setDraft(buildMeetingPrompt(meta))
+        if (typeof inputActions.submit === 'function') inputActions.submit()
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    /* -------------------------------- 样式 -------------------------------- */
 
     const pillBase = {
       display: 'inline-flex',
@@ -78,8 +132,6 @@ window.__ModuleLoader__.load({
       color: COLORS.text,
       fontSize: '12px',
       lineHeight: '18px',
-      maxWidth: '760px',
-      width: '100%',
       boxSizing: 'border-box',
     }
 
@@ -95,6 +147,40 @@ window.__ModuleLoader__.load({
       lineHeight: '16px',
       color: COLORS.tertiary,
     }
+
+    const primaryButton = {
+      padding: '4px 12px',
+      borderRadius: '6px',
+      border: 'none',
+      background: COLORS.key,
+      color: '#fff',
+      fontSize: '12px',
+      lineHeight: '18px',
+      cursor: 'pointer',
+      fontFamily: 'inherit',
+    }
+
+    const secondaryButton = {
+      padding: '4px 12px',
+      borderRadius: '6px',
+      border: `0.5px solid ${COLORS.border}`,
+      background: 'transparent',
+      color: COLORS.secondary,
+      fontSize: '12px',
+      lineHeight: '18px',
+      cursor: 'pointer',
+      fontFamily: 'inherit',
+    }
+
+    const buttonRow = {
+      marginTop: '10px',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '8px',
+      flexWrap: 'wrap',
+    }
+
+    /* ------------------------------ 共用展示组件 ------------------------------ */
 
     function Bar(props) {
       const pct = Math.max(0, Math.min(100, Number(props.value) || 0))
@@ -121,6 +207,78 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function DemandBars(props) {
+      const demand = Array.isArray(props.demand) ? props.demand : []
+      return h(
+        'div',
+        null,
+        ...demand.map((dim) => h(
+          'div',
+          { key: dim.key, style: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '3px' } },
+          h('div', { style: { width: '92px', flex: 'none' } }, `${dim.label} ${dim.score}/5`),
+          h(Bar, { value: (dim.score / 5) * 100, color: COLORS.demand }),
+          dim.reason
+            ? h('div', { style: { ...smallNote, flex: 1, minWidth: '80px' } }, dim.reason)
+            : h('div', { style: { flex: 1 } }),
+        )),
+      )
+    }
+
+    function RankingBars(props) {
+      const ranking = Array.isArray(props.ranking) ? props.ranking : []
+      const selectedSet = new Set(Array.isArray(props.selected) ? props.selected : [])
+      return h(
+        'div',
+        null,
+        ...ranking.map((item, index) => {
+          const picked = selectedSet.has(item.type)
+          return h(
+            'div',
+            {
+              key: item.type,
+              title: (item.drivers && item.drivers.length) ? `主要来源：${item.drivers.join('、')}` : undefined,
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '1px 4px',
+                borderRadius: '4px',
+                background: picked ? 'rgba(76,139,245,0.09)' : 'transparent',
+              },
+            },
+            h('div', { style: { width: '20px', flex: 'none', color: COLORS.tertiary } }, `${index + 1}.`),
+            h('div', { style: { width: '96px', flex: 'none' } }, `${item.type} ${item.nickname}`),
+            h('div', { style: { width: '38px', flex: 'none', textAlign: 'right', fontWeight: picked ? 600 : 400 } }, String(item.score)),
+            h(Bar, { value: item.score, color: picked ? COLORS.key : COLORS.critic }),
+            item.type === props.guardAdded ? h('span', { style: { ...smallNote, flex: 'none' } }, '保底') : null,
+          )
+        }),
+      )
+    }
+
+    function DetailsList(props) {
+      const details = Array.isArray(props.details) ? props.details : []
+      if (details.length === 0) {
+        return h('div', { style: smallNote }, '这次评分的细析全文在对话的工具结果里（旧版本 meta 未保存细析）。')
+      }
+      return h(
+        'div',
+        null,
+        ...details.map((detail) => h(
+          'details',
+          { key: detail.type, style: { marginTop: '4px' } },
+          h(
+            'summary',
+            { style: { cursor: 'pointer', color: COLORS.secondary } },
+            `${detail.type} ${detail.nickname}${typeof detail.score === 'number' ? ` · ${detail.score} 分` : ''}${detail.guard ? '（保底）' : ''}`,
+          ),
+          detail.error
+            ? h('div', { style: { marginTop: '4px', color: COLORS.error, whiteSpace: 'pre-wrap' } }, `[失败] ${detail.error}`)
+            : h('div', { style: { marginTop: '4px', whiteSpace: 'pre-wrap', color: COLORS.text } }, detail.analysis || '（空）'),
+        )),
+      )
+    }
+
     function ViewBlock(props) {
       const { view, label, color } = props
       return h(
@@ -137,32 +295,65 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 评分徽章。 */
+    /** 一场圆桌的发言记录（评议 + 回应；非复用时会附初评）。 */
+    function MeetingTranscript(props) {
+      const meta = props.meta || {}
+      const initial = Array.isArray(meta.initial) ? meta.initial : []
+      const critiques = Array.isArray(meta.critiques) ? meta.critiques : []
+      const responses = Array.isArray(meta.responses) ? meta.responses : []
+      const showInitial = props.showInitial !== false && meta.reusedAnalyses !== true && initial.length > 0
+      return h(
+        'div',
+        null,
+        showInitial
+          ? h(
+            'div',
+            null,
+            h('div', { style: sectionTitle }, '初评（主讲，现场生成）'),
+            ...initial.map((view) => h(ViewBlock, { key: `i-${view.type}`, view })),
+          )
+          : null,
+        critiques.length > 0
+          ? h(
+            'div',
+            null,
+            h('div', { style: sectionTitle }, '评议'),
+            ...critiques.map((view) => h(ViewBlock, { key: `c-${view.type}`, view, label: '评议', color: COLORS.critic })),
+          )
+          : null,
+        responses.length > 0
+          ? h(
+            'div',
+            null,
+            h('div', { style: sectionTitle }, '回应（主讲）'),
+            ...responses.map((view) => h(ViewBlock, { key: `r-${view.type}`, view, label: '回应', color: COLORS.key })),
+          )
+          : null,
+        meta.reusedAnalyses === true
+          ? h('div', { style: { ...smallNote, marginTop: '8px' } }, '初评复用了上一次评分里的细析。')
+          : null,
+      )
+    }
+
+    function ParticipantsLine(props) {
+      const participants = Array.isArray(props.participants) ? props.participants : []
+      return h('div', { style: { ...smallNote, marginTop: '4px' } },
+        participants.map((p) => `${p.type} ${p.nickname || ''}（${p.role === 'key' ? '主讲' : '评议'}${typeof p.score === 'number' ? `，${p.score} 分` : ''}）`).join('；'))
+    }
+
+    /* -------------------------------- 徽章 -------------------------------- */
+
     function RatingBadge(props) {
-      const { meta, inputActions } = props
+      const { meta, inputActions, openPanel } = props
       const [open, setOpen] = React.useState(false)
       const ranking = Array.isArray(meta.ranking) ? meta.ranking : []
       const selected = Array.isArray(meta.selected) ? meta.selected : []
       const demand = Array.isArray(meta.demand) ? meta.demand : []
-      const selectedSet = new Set(selected)
       const top3 = ranking.slice(0, 3)
 
-      const startMeeting = (event) => {
+      const onStart = (event) => {
         event.stopPropagation()
-        if (!inputActions || typeof inputActions.setDraft !== 'function') return
-        const ordered = ranking.filter((item) => selectedSet.has(item.type)).map((item) => item.type)
-        const list = ordered.length ? ordered : selected
-        const text = '请调用 mbti_roundtable_meeting 工具，围绕下面这个话题开 MBTI 圆桌会议：\n\n'
-          + `topic：${meta.topic}\n`
-          + `participants：${list.join(', ')}\n\n`
-          + '要求：复用最近一次评分里的细析，按工具规则进行圆桌（主讲 + 评议 + 回应），最后用中文写会议总结：共识、分歧、建议。'
-        try {
-          inputActions.setDraft(text)
-          if (typeof inputActions.submit === 'function') inputActions.submit()
-        } catch {
-          // 发送失败时文字会留在输入框里，用户可以自己按回车
-        }
-        setOpen(false)
+        if (startMeeting(inputActions, meta)) setOpen(false)
       }
 
       return h(
@@ -193,64 +384,25 @@ window.__ModuleLoader__.load({
               ? h('div', { style: { ...smallNote, marginTop: '2px' } }, `保底加入：${meta.guardAdded}`)
               : null,
             h('div', { style: sectionTitle }, '工作需求（0–5）'),
-            ...demand.map((dim) => h(
-              'div',
-              { key: dim.key, style: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '3px' } },
-              h('div', { style: { width: '92px', flex: 'none' } }, `${dim.label} ${dim.score}/5`),
-              h(Bar, { value: (dim.score / 5) * 100, color: COLORS.demand }),
-              dim.reason
-                ? h('div', { style: { ...smallNote, flex: 1, minWidth: '80px' } }, dim.reason)
-                : h('div', { style: { flex: 1 } }),
-            )),
+            h(DemandBars, { demand }),
             h('div', { style: sectionTitle }, '16 型匹配分（公式计算）'),
-            ...ranking.map((item, index) => {
-              const picked = selectedSet.has(item.type)
-              return h(
-                'div',
-                {
-                  key: item.type,
-                  title: (item.drivers && item.drivers.length) ? `主要来源：${item.drivers.join('、')}` : undefined,
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '1px 4px',
-                    borderRadius: '4px',
-                    background: picked ? 'rgba(76,139,245,0.09)' : 'transparent',
-                  },
-                },
-                h('div', { style: { width: '20px', flex: 'none', color: COLORS.tertiary } }, `${index + 1}.`),
-                h('div', { style: { width: '96px', flex: 'none' } }, `${item.type} ${item.nickname}`),
-                h('div', { style: { width: '38px', flex: 'none', textAlign: 'right', fontWeight: picked ? 600 : 400 } }, String(item.score)),
-                h(Bar, { value: item.score, color: picked ? COLORS.key : COLORS.critic }),
-                item.type === meta.guardAdded
-                  ? h('span', { style: { ...smallNote, flex: 'none' } }, '保底')
-                  : null,
-              )
-            }),
+            h(RankingBars, { ranking, selected, guardAdded: meta.guardAdded }),
             h(
               'div',
-              { style: { marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+              { style: buttonRow },
               h(
                 'button',
                 {
                   type: 'button',
-                  onClick: startMeeting,
+                  onClick: onStart,
                   disabled: !inputActions,
-                  style: {
-                    padding: '4px 12px',
-                    borderRadius: '6px',
-                    border: 'none',
-                    background: inputActions ? COLORS.key : 'rgba(127,127,127,0.3)',
-                    color: '#fff',
-                    fontSize: '12px',
-                    lineHeight: '18px',
-                    cursor: inputActions ? 'pointer' : 'not-allowed',
-                    fontFamily: 'inherit',
-                  },
+                  style: inputActions ? primaryButton : { ...primaryButton, background: 'rgba(127,127,127,0.3)', cursor: 'not-allowed' },
                 },
                 '开圆桌会议',
               ),
+              openPanel
+                ? h('button', { type: 'button', onClick: (event) => { event.stopPropagation(); openPanel() }, style: secondaryButton }, '打开 MBTI 面板')
+                : null,
               h('span', { style: smallNote }, '主讲 + 评议 + 回应，复用上面的细析'),
             ),
           )
@@ -258,12 +410,10 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 圆桌会议徽章。 */
     function MeetingBadge(props) {
-      const { meta } = props
+      const { meta, openPanel } = props
       const [open, setOpen] = React.useState(false)
       const participants = Array.isArray(meta.participants) ? meta.participants : []
-      const initial = Array.isArray(meta.initial) ? meta.initial : []
       const critiques = Array.isArray(meta.critiques) ? meta.critiques : []
       const responses = Array.isArray(meta.responses) ? meta.responses : []
 
@@ -289,43 +439,23 @@ window.__ModuleLoader__.load({
             'div',
             { style: cardStyle },
             h('div', { style: { whiteSpace: 'pre-wrap' } }, `话题：${shortText(meta.topic, 260)}`),
-            h('div', { style: { ...smallNote, marginTop: '4px' } },
-              participants.map((p) => `${p.type} ${p.nickname || ''}（${p.role === 'key' ? '主讲' : '评议'}${typeof p.score === 'number' ? `，${p.score} 分` : ''}）`).join('；')),
-            !meta.reusedAnalyses && initial.length > 0
+            h(ParticipantsLine, { participants }),
+            h(MeetingTranscript, { meta }),
+            openPanel
               ? h(
                 'div',
-                null,
-                h('div', { style: sectionTitle }, '初评（主讲，现场生成）'),
-                ...initial.map((view) => h(ViewBlock, { key: `i-${view.type}`, view })),
+                { style: buttonRow },
+                h('button', { type: 'button', onClick: openPanel, style: secondaryButton }, '打开 MBTI 面板'),
               )
-              : null,
-            critiques.length > 0
-              ? h(
-                'div',
-                null,
-                h('div', { style: sectionTitle }, '评议'),
-                ...critiques.map((view) => h(ViewBlock, { key: `c-${view.type}`, view, label: '评议', color: COLORS.critic })),
-              )
-              : null,
-            responses.length > 0
-              ? h(
-                'div',
-                null,
-                h('div', { style: sectionTitle }, '回应（主讲）'),
-                ...responses.map((view) => h(ViewBlock, { key: `r-${view.type}`, view, label: '回应', color: COLORS.key })),
-              )
-              : null,
-            meta.reusedAnalyses
-              ? h('div', { style: { ...smallNote, marginTop: '8px' } }, '初评复用了上一次评分里的细析。')
               : null,
           )
           : null,
       )
     }
 
-    /** 回合尾部的 MBTI 徽章。useChat、inputActions 由 DSH 作为标准属性提供。 */
+    /** 回合尾部的 MBTI 徽章。useChat、inputActions 是 DSH 标准属性；openPanel 由 inject 注入。 */
     function MbtiTail(props) {
-      const { turn, useChat, inputActions } = props
+      const { turn, useChat, inputActions, openPanel } = props
       const turnNumber = turn && typeof turn.turn === 'number' ? turn.turn : -1
       const raw = useChat((snapshot) => extractTurnData(snapshot, turnNumber))
       if (!raw) return null
@@ -337,26 +467,159 @@ window.__ModuleLoader__.load({
         return null
       }
       const parts = []
-      if (data.meeting) parts.push(h(MeetingBadge, { key: 'meeting', meta: data.meeting }))
-      if (data.rating) parts.push(h(RatingBadge, { key: 'rating', meta: data.rating, inputActions }))
+      if (data.meeting) parts.push(h(MeetingBadge, { key: 'meeting', meta: data.meeting, openPanel }))
+      if (data.rating) parts.push(h(RatingBadge, { key: 'rating', meta: data.rating, inputActions, openPanel }))
       if (parts.length === 0) return null
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'stretch', width: '100%' } }, ...parts)
     }
 
+    /** 旧版评分 meta 没带细析时，用最近一场圆桌 meta 里的 initial（复用的细析）兜底。 */
+    function detailsFromMeetings(meetings) {
+      if (!Array.isArray(meetings)) return []
+      for (let index = meetings.length - 1; index >= 0; index -= 1) {
+        const initial = meetings[index] && meetings[index].initial
+        if (Array.isArray(initial) && initial.length > 0) {
+          return initial.map((view) => ({
+            type: view.type,
+            nickname: view.nickname,
+            analysis: view.text || '',
+            ...(view.error ? { error: view.error } : {}),
+          }))
+        }
+      }
+      return []
+    }
+
+    /* ------------------------------ 右侧栏页面 ------------------------------ */
+
+    function MbtiPanel(props) {
+      const { useChat, inputActions } = props
+      const raw = useChat((snapshot) => collectSessionData(snapshot))
+      let data = { rating: null, meetings: [] }
+      if (raw) {
+        try { data = JSON.parse(raw) } catch { /* 留空 */ }
+      }
+      const rating = data.rating
+      const meetings = Array.isArray(data.meetings) ? data.meetings : []
+
+      return h(
+        'div',
+        {
+          style: {
+            boxSizing: 'border-box',
+            height: '100%',
+            overflowY: 'auto',
+            padding: '12px 12px 28px',
+            color: COLORS.text,
+            fontSize: '12px',
+            lineHeight: '18px',
+          },
+        },
+        h('div', { style: { fontSize: '14px', fontWeight: 600 } }, 'MBTI 圆桌面板'),
+        h('div', { style: { ...smallNote, marginTop: '2px' } }, '显示本会话里最近的评分与全部圆桌记录；数据来自对话里的工具结果。'),
+        !rating && meetings.length === 0
+          ? h(
+            'div',
+            { style: cardStyle },
+            '还没有评分。先在对话里说：“用 MBTI 圆桌分析一下……”，这里就会出现 16 型评分、细析和圆桌记录。',
+          )
+          : null,
+        rating
+          ? h(
+            'div',
+            { style: { ...cardStyle, marginTop: '10px' } },
+            h('div', { style: { fontWeight: 600 } }, '最新评分'),
+            h('div', { style: { whiteSpace: 'pre-wrap', marginTop: '4px' } }, `话题：${shortText(rating.topic, 500)}`),
+            rating.summary ? h('div', { style: { ...smallNote, marginTop: '4px' } }, rating.summary) : null,
+            h('div', { style: sectionTitle }, '工作需求（0–5）'),
+            h(DemandBars, { demand: rating.demand }),
+            h('div', { style: sectionTitle }, '16 型匹配分（公式计算）'),
+            h(RankingBars, { ranking: rating.ranking, selected: rating.selected, guardAdded: rating.guardAdded }),
+            h('div', { style: sectionTitle }, '细析（点击展开全文）'),
+            h(DetailsList, {
+              details: Array.isArray(rating.details) && rating.details.length > 0
+                ? rating.details
+                : detailsFromMeetings(meetings),
+            }),
+            h(
+              'div',
+              { style: buttonRow },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => startMeeting(inputActions, rating),
+                  disabled: !inputActions,
+                  style: inputActions ? primaryButton : { ...primaryButton, background: 'rgba(127,127,127,0.3)', cursor: 'not-allowed' },
+                },
+                '开圆桌会议',
+              ),
+              h('span', { style: smallNote }, '主讲 + 评议 + 回应，复用这次评分的细析'),
+            ),
+          )
+          : null,
+        meetings.length > 0
+          ? h(
+            'div',
+            null,
+            h('div', { style: sectionTitle }, `圆桌记录（${meetings.length}）`),
+            ...meetings.slice().reverse().map((meeting, index) => h(
+              'div',
+              { key: `m-${index}`, style: cardStyle },
+              h('div', { style: { fontWeight: 600 } }, `圆桌 ${meetings.length - index} · ${shortText(meeting.topic, 80)}`),
+              h(ParticipantsLine, { participants: meeting.participants }),
+              h(MeetingTranscript, { meta: meeting }),
+            )),
+          )
+          : null,
+      )
+    }
+
+    /* ------------------------------- 注册 -------------------------------- */
+
     return {
-      inject: ['slots'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs'],
 
       apply(ctx) {
+        const openPanel = () => {
+          try {
+            if (typeof ctx.sidebarRight.isExpanded === 'function' && !ctx.sidebarRight.isExpanded()) {
+              ctx.sidebarRight.toggleExpanded()
+            }
+            ctx.sidebarRight.openTab(TAB_KIND)
+          } catch {
+            // 右侧栏不可用时什么都不做
+          }
+        }
+
+        // 右侧栏标签页类型（同时出现在右侧栏的“+”引导页里）
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: TAB_ID,
+          kind: TAB_KIND,
+          title: () => 'MBTI 圆桌',
+          guide: [{
+            id: 'mbti',
+            order: 55,
+            title: () => 'MBTI 圆桌',
+            description: () => '查看当前会话的 16 型评分、细析与圆桌记录',
+          }],
+        }), 'mbti-roundtable: tab type')
+
+        // 右侧栏面板主体（key = 上面标签类型的 id）
+        ctx.slots.inject('sidebar.right.pane.tab', () =>
+          ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID }, MbtiPanel))
+
+        // 回合尾徽章
         ctx.slots.inject('conversation.chat.turnTail', () =>
           ctx.slots.register(
             {
               name: 'conversation.chat.turnTail',
               id: 'mbti-roundtable',
               order: 55,
+              inject: () => ({ openPanel }),
             },
             MbtiTail,
-          ),
-        )
+          ))
       },
     }
   },
