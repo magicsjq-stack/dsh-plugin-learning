@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
       'badge.pendingCount': '进行中 {n}',
       'badge.tip': '根据本轮会话中的工具调用自动统计：只表示有没有借助工具，不代表结论一定正确。点击查看明细。',
       'detail.title': '本轮工具调用明细',
+      'detail.purpose': '目的',
       'detail.category.read': '读取',
       'detail.category.run': '命令',
       'detail.category.web': '联网',
@@ -46,6 +47,7 @@ window.__ModuleLoader__.load({
       'badge.pendingCount': '{n} running',
       'badge.tip': 'Computed from this turn’s tool calls. It only shows whether tools were used, not whether the answer is correct. Click for details.',
       'detail.title': 'Tool calls this turn',
+      'detail.purpose': 'Purpose',
       'detail.category.read': 'read',
       'detail.category.run': 'command',
       'detail.category.web': 'web',
@@ -71,7 +73,7 @@ window.__ModuleLoader__.load({
 
     // 从工具参数里取一句简短说明时，按这个顺序找第一个有内容的字段
     const DETAIL_KEYS = [
-      'title', 'description', 'objective', 'task', 'task_name', 'name', 'question',
+      'title', 'description', 'objective', 'task', 'task_name', 'name', 'question', 'questions',
       'prompt', 'message', 'command', 'cmd', 'query', 'queries', 'pattern', 'url', 'uri',
       'file_path', 'path', 'target',
     ]
@@ -99,37 +101,96 @@ window.__ModuleLoader__.load({
       return ''
     }
 
-    /** 从一条工具调用的参数里取出用于展示的那句话。 */
-    function labelOf(root) {
-      // 1) 已结束的调用通常保留了原始参数 JSON
+    /**
+     * 从一条工具调用的参数里取出用于展示的那句话。
+     * 返回 { label, fromDescription }：fromDescription 为 true 表示这句话来自 description 参数，
+     * 它按提示词约定已经写成了「为了…：…」，不必再补思考摘录。
+     */
+    function pickLabel(root) {
+      // 先单独看 description：提示词要求它写成「为了<目的>：<动作>」
       const raw = (root.call && root.call.argsRaw) || root.argsRaw
+      let parsed = null
       if (typeof raw === 'string' && raw.trim()) {
         try {
-          const parsed = JSON.parse(raw)
-          if (parsed && typeof parsed === 'object') {
-            for (const key of DETAIL_KEYS) {
-              const text = pickText(parsed[key])
-              if (text) return text
-            }
-          }
+          const value = JSON.parse(raw)
+          if (value && typeof value === 'object') parsed = value
         } catch {
           // 参数还在流式输出、不是完整 JSON，往下走
         }
       }
-      // 2) 否则用参数读取器逐字段看
+      if (parsed && typeof parsed.description === 'string' && parsed.description.trim()) {
+        return { label: shortText(parsed.description, 120), fromDescription: true }
+      }
+
+      if (parsed) {
+        for (const key of DETAIL_KEYS) {
+          const text = pickText(parsed[key])
+          if (text) return { label: text, fromDescription: false }
+        }
+      }
+
+      // 用参数读取器逐字段看（运行中的调用）
       const args = root.args
       if (args && typeof args.has === 'function') {
+        try {
+          if (args.has('description')) {
+            const text = pickText(args.value('description'))
+            if (text) return { label: text, fromDescription: true }
+          }
+        } catch {
+          // 读不了就算了
+        }
         for (const key of DETAIL_KEYS) {
           try {
             if (!args.has(key)) continue
             const text = pickText(args.value(key))
-            if (text) return text
+            if (text) return { label: text, fromDescription: false }
           } catch {
             // 某个字段读不了就算了
           }
         }
       }
+      return { label: '', fromDescription: false }
+    }
+
+    /** 从一条助手步骤的思考内容里，取最后一段作为"这一步为什么做"的摘录。 */
+    function reasoningExcerpt(node) {
+      const blocks = (node.data && node.data.blocks) || []
+      for (let index = blocks.length - 1; index >= 0; index -= 1) {
+        const block = blocks[index]
+        if (!block || block.kind !== 'reasoning' || typeof block.text !== 'string') continue
+        const paragraphs = block.text.split(/\r?\n[\t ]*\r?\n/)
+        for (let p = paragraphs.length - 1; p >= 0; p -= 1) {
+          const line = paragraphs[p].replace(/\*\*/g, ' ').replace(/\s+/g, ' ').trim()
+          if (line) return shortText(line, 140)
+        }
+      }
       return ''
+    }
+
+    /** 建立"步骤号 → 思考摘录"的映射，供没有 description 的工具使用。 */
+    function purposeByStep(snapshot, turnNumber) {
+      const map = new Map()
+      const keys = snapshot.locations.getTurn(turnNumber) || []
+      for (const key of keys) {
+        const node = snapshot.nodes.get(key)
+        if (!node || node.kind !== 'assistant-step') continue
+        const step = node.data && node.data.step
+        if (typeof step !== 'number') continue
+        const text = reasoningExcerpt(node)
+        if (text) map.set(step, text)
+      }
+      return map
+    }
+
+    /** 工具调用属于第几步：优先看节点的 location，取不到再看 root.step。 */
+    function stepOfToolNode(node, root) {
+      const location = node.location
+      if (location && location.kind === 'step' && location.step && typeof location.step.step === 'number') {
+        return location.step.step
+      }
+      if (root && typeof root.step === 'number') return root.step
+      return undefined
     }
 
     /**
@@ -141,6 +202,7 @@ window.__ModuleLoader__.load({
       if (!keys || keys.length === 0) return ''
 
       const items = []
+      const purposes = purposeByStep(snapshot, turnNumber)
       const counts = { read: 0, run: 0, web: 0, write: 0, sub: 0, other: 0 }
       let ok = 0
       let failed = 0
@@ -168,7 +230,15 @@ window.__ModuleLoader__.load({
           ? shortText(String(root.error.reason || root.error.code || root.error.name || ''), 80)
           : ''
 
-        items.push({ name: shortText(name, 40), category, state, label: labelOf(root), error })
+        // 有 description 的工具：说明本身就是「为了…：…」；没有的工具：附上同一步的思考摘录
+        const picked = pickLabel(root)
+        let purpose = ''
+        if (!picked.fromDescription) {
+          const step = stepOfToolNode(node, root)
+          if (step !== undefined) purpose = purposes.get(step) || ''
+        }
+
+        items.push({ name: shortText(name, 40), category, state, label: picked.label, purpose, error })
       }
 
       return JSON.stringify({ ok, failed, pending, counts, items })
@@ -264,13 +334,24 @@ window.__ModuleLoader__.load({
           'li',
           {
             key: index,
-            style: { display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: '6px' },
+            style: { display: 'flex', flexDirection: 'column', gap: '2px' },
           },
-          h('span', { 'aria-hidden': true, style: Object.assign({ marginTop: '6px' }, dotStyle(item.state)) }),
-          h('span', { style: { opacity: 0.8, flex: 'none' } }, t('detail.category.' + item.category)),
-          h('span', { style: { flex: 'none' } }, t('detail.state.' + item.state)),
-          h('span', { style: { wordBreak: 'break-word' } }, item.label || item.name),
-          item.error ? h('span', { style: { opacity: 0.7 } }, '（' + item.error + '）') : null,
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: '6px' } },
+            h('span', { 'aria-hidden': true, style: Object.assign({ marginTop: '6px' }, dotStyle(item.state)) }),
+            h('span', { style: { opacity: 0.8, flex: 'none' } }, t('detail.category.' + item.category)),
+            h('span', { style: { flex: 'none' } }, t('detail.state.' + item.state)),
+            h('span', { style: { wordBreak: 'break-word' } }, item.label || item.name),
+            item.error ? h('span', { style: { opacity: 0.7 } }, '（' + item.error + '）') : null,
+          ),
+          item.purpose
+            ? h(
+              'div',
+              { style: { paddingLeft: '12px', opacity: 0.7, lineHeight: '17px' } },
+              t('detail.purpose') + '：' + item.purpose,
+            )
+            : null,
         )),
       )
 
