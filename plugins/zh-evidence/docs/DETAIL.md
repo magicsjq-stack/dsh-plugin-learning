@@ -33,6 +33,20 @@
 
 再点一次收起。
 
+## 3. 开关（设置 → 通用）
+
+在「设置 → 通用」里新增一行「中文步骤说明与证据徽章」，三个开关，默认全开：
+
+| 开关 | 作用 |
+|---|---|
+| 中文步骤说明 | 是否在系统提示里加那段「为了…：…」的要求（下一条消息生效） |
+| 证据徽章 | 是否在回答末尾显示徽章（立即生效） |
+| 明细里的「目的」 | 是否显示思考摘录那一行（立即生效） |
+
+开关值保存在 profile 的 `cordis.patch.yml` 的 `zh-evidence` 条目里；Host 端把三个字段声明成了 `.volatile()`，所以修改不用重启插件。
+
+> 开发说明：Host 端用 `Schema.boolean().default(true).volatile()` 声明字段；Client 端通过 `ctx.configForms.get('zh-evidence')` 读取/写入，并在 `settings.general.item` 插槽里渲染开关。依赖 `@deepseek-ai/schemastery` 已装在插件自己的 `node_modules` 里（换机器时在插件目录跑一次 `pnpm install`）。
+
 ## 它是怎么算的
 
 只读当前会话的数据，不联网、不调用模型：

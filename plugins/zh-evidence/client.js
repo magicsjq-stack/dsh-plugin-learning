@@ -37,6 +37,15 @@ window.__ModuleLoader__.load({
       'detail.state.pending': '进行中',
       'detail.toggleShow': '展开明细',
       'detail.toggleHide': '收起明细',
+      'settings.title': '中文步骤说明与证据徽章',
+      'settings.description': '控制界面里的中文步骤说明、回答末尾的证据徽章和「目的」行。改动立即生效。',
+      'settings.chineseSteps': '中文步骤说明',
+      'settings.chineseStepsHint': '要求工具说明用中文，并写成「为了…：…」',
+      'settings.evidenceBadge': '证据徽章',
+      'settings.evidenceBadgeHint': '在每条回答末尾显示本轮的调用统计',
+      'settings.purposeLine': '明细里的「目的」',
+      'settings.purposeLineHint': '没有说明的工具，用同一步的思考摘录说明它为什么做',
+      'settings.unavailable': '插件配置尚未就绪，暂时不能修改',
     }
 
     const en = {
@@ -59,6 +68,15 @@ window.__ModuleLoader__.load({
       'detail.state.pending': 'running',
       'detail.toggleShow': 'Show details',
       'detail.toggleHide': 'Hide details',
+      'settings.title': 'Chinese step notes and evidence',
+      'settings.description': 'Controls the Chinese step notes, the evidence badge at the end of each reply, and the purpose lines. Changes apply immediately.',
+      'settings.chineseSteps': 'Chinese step notes',
+      'settings.chineseStepsHint': 'Ask for tool notes in Chinese as 「为了…：…」',
+      'settings.evidenceBadge': 'Evidence badge',
+      'settings.evidenceBadgeHint': 'Show this turn’s tool-call counts at the end of each reply',
+      'settings.purposeLine': 'Purpose lines',
+      'settings.purposeLineHint': 'For tools without a description, show the same-step reasoning excerpt as why',
+      'settings.unavailable': 'Plugin configuration is not ready yet',
     }
 
     /** 把工具名归到几类。 */
@@ -255,13 +273,15 @@ window.__ModuleLoader__.load({
       return { width: '6px', height: '6px', borderRadius: '50%', background: DOT_COLORS[tone] || DOT_COLORS.neutral, flex: 'none' }
     }
 
-    /** 回合尾部的徽章组件。useChat 和 t 由 DSH 作为标准属性注入。 */
+    /** 回合尾部的徽章组件。useChat、t、useZhConfig 由 DSH 作为标准/注入属性提供。 */
     function EvidenceTail(props) {
-      const { turn, useChat, t } = props
+      const { turn, useChat, t, useZhConfig } = props
       const [open, setOpen] = React.useState(false)
+      const showBadge = useZhConfig((snapshot) => snapshot.value?.evidenceBadge !== false)
+      const showPurpose = useZhConfig((snapshot) => snapshot.value?.purposeLine !== false)
       const turnNumber = turn && typeof turn.turn === 'number' ? turn.turn : -1
       const raw = useChat((snapshot) => summarizeTurn(snapshot, turnNumber))
-      if (!raw) return null
+      if (!showBadge || !raw) return null
 
       let data
       try {
@@ -345,7 +365,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { wordBreak: 'break-word' } }, item.label || item.name),
             item.error ? h('span', { style: { opacity: 0.7 } }, '（' + item.error + '）') : null,
           ),
-          item.purpose
+          item.purpose && showPurpose
             ? h(
               'div',
               { style: { paddingLeft: '12px', opacity: 0.7, lineHeight: '17px' } },
@@ -383,19 +403,131 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ------------------------- 设置页里的开关界面 ------------------------- */
+
+    const SETTING_TOGGLES = [
+      { key: 'chineseSteps', label: 'settings.chineseSteps', hint: 'settings.chineseStepsHint' },
+      { key: 'evidenceBadge', label: 'settings.evidenceBadge', hint: 'settings.evidenceBadgeHint' },
+      { key: 'purposeLine', label: 'settings.purposeLine', hint: 'settings.purposeLineHint' },
+    ]
+
+    function Switch({ checked, disabled, label, onChange }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': checked,
+          'aria-label': label,
+          disabled,
+          onClick: onChange,
+          style: {
+            position: 'relative',
+            width: '36px',
+            height: '20px',
+            flex: 'none',
+            padding: '2px',
+            borderRadius: '10px',
+            border: 'none',
+            cursor: disabled ? 'default' : 'pointer',
+            background: checked
+              ? 'var(--dsw-alias-state-business-primary, #3b82f6)'
+              : 'var(--dsw-alias-border-l3, #8b8f98)',
+            opacity: disabled ? 0.45 : 1,
+            transition: 'background-color 120ms ease',
+          },
+        },
+        h('span', {
+          'aria-hidden': true,
+          style: {
+            display: 'block',
+            width: '16px',
+            height: '16px',
+            borderRadius: '50%',
+            background: '#ffffff',
+            transform: checked ? 'translateX(16px)' : 'translateX(0)',
+            transition: 'transform 120ms ease',
+          },
+        }),
+      )
+    }
+
+    /** 设置 → 通用 里的一行：三个开关。 */
+    function SettingsRow(props) {
+      const { t, useZhConfig, setZhFlag } = props
+      const value = useZhConfig((snapshot) => snapshot.value)
+      const writable = useZhConfig((snapshot) => snapshot.writable)
+      const ready = useZhConfig((snapshot) => snapshot.status === 'ready')
+      const disabled = !writable || !ready
+      const current = value || {}
+
+      return h(
+        'div',
+        { style: { padding: '16px 0', borderBottom: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))' } },
+        h('div', { style: { fontSize: '14px', lineHeight: '22px', color: 'var(--dsw-alias-label-primary, inherit)' } }, t('settings.title')),
+        h(
+          'div',
+          { style: { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary, inherit)', margin: '4px 0 8px' } },
+          t('settings.description'),
+        ),
+        SETTING_TOGGLES.map(({ key, label, hint }) => {
+          const on = current[key] !== false
+          return h(
+            'div',
+            { key, style: { display: 'flex', alignItems: 'center', gap: '12px', padding: '6px 0' } },
+            h(
+              'div',
+              { style: { flex: 1, minWidth: 0 } },
+              h('div', { style: { fontSize: '13px', lineHeight: '20px', color: 'var(--dsw-alias-label-primary, inherit)' } }, t(label)),
+              h('div', { style: { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary, inherit)' } }, t(hint)),
+            ),
+            h(Switch, { checked: on, disabled, label: t(label), onChange: () => setZhFlag(key, !on) }),
+          )
+        }),
+        !ready || !writable
+          ? h(
+            'div',
+            { style: { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary, inherit)', marginTop: '4px' } },
+            t('settings.unavailable'),
+          )
+          : null,
+      )
+    }
+
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'configForms'],
 
       apply(ctx) {
+        // 同一个 ConfigForm 既是徽章的唯一数据源，也是设置页开关的数据源
+        const config = ctx.configForms.get('zh-evidence')
+
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'zh-evidence: dictionaries')
+
         ctx.slots.inject('conversation.chat.turnTail', () =>
           ctx.slots.register(
             {
               name: 'conversation.chat.turnTail',
               id: 'zh-evidence',
               locale: NS,
+              inject: () => ({ hooks: { zhConfig: config } }),
             },
             EvidenceTail,
+          ),
+        )
+
+        ctx.slots.inject('settings.general.item', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.general.item',
+              id: 'zh-evidence',
+              order: 60,
+              locale: NS,
+              inject: () => ({
+                hooks: { zhConfig: config },
+                setZhFlag: (key, value) => { void config.set(key, value) },
+              }),
+            },
+            SettingsRow,
           ),
         )
       },
