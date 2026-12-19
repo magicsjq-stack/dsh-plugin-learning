@@ -40,12 +40,6 @@ window.__ModuleLoader__.load({
 
     /* ------------------------------ 数据结构/动作 ------------------------------ */
 
-    function pushMeta(out, meta) {
-      if (!meta || typeof meta !== 'object') return
-      if (meta.kind === 'mbti-rating') out.ratings.push(meta)
-      else if (meta.kind === 'mbti-meeting') out.meetings.push(meta)
-    }
-
     /** 本轮里出现的评分 / 圆桌 meta。 */
     function extractTurnData(snapshot, turnNumber) {
       const keys = snapshot.locations.getTurn(turnNumber)
@@ -66,23 +60,51 @@ window.__ModuleLoader__.load({
       return JSON.stringify({ rating, meeting })
     }
 
-    /** 整个会话里的评分（最近一次）和所有圆桌记录。 */
+    /** 整个会话里的评分（按时间取最新一次）和所有圆桌记录。 */
     function collectSessionData(snapshot) {
-      const found = { ratings: [], meetings: [] }
-      // snapshot.nodes 是 ChatNodeStore（不是 Map）：没有 forEach，只能 get(key)。
-      // snapshot.order 是全部节点 key 的顺序列表。
-      const keys = Array.isArray(snapshot.order) ? snapshot.order : []
-      for (const key of keys) {
-        const node = snapshot.nodes.get(key)
-        if (!node || node.kind !== 'tool-call') continue
+      const ratings = []
+      const meetings = []
+      const consider = (node) => {
+        if (!node || node.kind !== 'tool-call') return
         const root = node.data && node.data.root
-        if (!root || root.kind !== 'tool-result') continue
-        pushMeta(found, root.meta)
+        if (!root || root.kind !== 'tool-result') return
+        const meta = root.meta
+        if (!meta || typeof meta !== 'object') return
+        // 用工具结果自己的时间戳判断先后（不依赖节点在列表里的位置）。
+        const time = typeof root.time === 'number'
+          ? root.time
+          : (typeof node.anchorSeq === 'number' ? node.anchorSeq : 0)
+        if (meta.kind === 'mbti-rating') ratings.push({ time, meta })
+        else if (meta.kind === 'mbti-meeting') meetings.push({ time, meta })
       }
-      return JSON.stringify({
-        rating: found.ratings.length ? found.ratings[found.ratings.length - 1] : null,
-        meetings: found.meetings,
-      })
+
+      // `nodes.values()` 包含全部节点（包括隐藏的）；没有就退回 order + get。
+      if (snapshot.nodes && typeof snapshot.nodes.values === 'function') {
+        for (const node of snapshot.nodes.values()) consider(node)
+      } else if (Array.isArray(snapshot.order) && snapshot.nodes && typeof snapshot.nodes.get === 'function') {
+        for (const key of snapshot.order) consider(snapshot.nodes.get(key))
+      }
+
+      ratings.sort((a, b) => a.time - b.time)
+      meetings.sort((a, b) => a.time - b.time)
+      const latest = ratings.length ? ratings[ratings.length - 1] : null
+      return {
+        rating: latest ? latest.meta : null,
+        ratingCount: ratings.length,
+        updatedAt: latest ? latest.time : 0,
+        meetings: meetings.map((item) => item.meta),
+      }
+    }
+
+    function formatStamp(ms) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
+      try {
+        return new Date(ms).toLocaleString('zh-CN', {
+          month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        })
+      } catch {
+        return ''
+      }
     }
 
     function buildMeetingPrompt(meta) {
@@ -498,13 +520,17 @@ window.__ModuleLoader__.load({
 
     function MbtiPanel(props) {
       const { useChat, inputActions } = props
-      const raw = useChat((snapshot) => collectSessionData(snapshot))
-      let data = { rating: null, meetings: [] }
-      if (raw) {
-        try { data = JSON.parse(raw) } catch { /* 留空 */ }
-      }
+      // 取整个 chat 快照（对象身份随新事件变化），再自己按时间挑最新评分。
+      const snapshot = useChat((state) => state)
+      const data = snapshot
+        ? collectSessionData(snapshot)
+        : { rating: null, ratingCount: 0, updatedAt: 0, meetings: [] }
       const rating = data.rating
       const meetings = Array.isArray(data.meetings) ? data.meetings : []
+      const stamp = formatStamp(data.updatedAt)
+      const readNote = data.ratingCount > 0
+        ? ` 已读取 ${data.ratingCount} 次评分${stamp ? `，最新一次在 ${stamp}` : ''}。`
+        : ''
 
       return h(
         'div',
@@ -520,7 +546,7 @@ window.__ModuleLoader__.load({
           },
         },
         h('div', { style: { fontSize: '14px', fontWeight: 600 } }, 'MBTI 圆桌面板'),
-        h('div', { style: { ...smallNote, marginTop: '2px' } }, '显示本会话里最近的评分与全部圆桌记录；数据来自对话里的工具结果。'),
+        h('div', { style: { ...smallNote, marginTop: '2px' } }, `显示本会话里最近的评分与全部圆桌记录；数据来自对话里的工具结果。${readNote}`),
         !rating && meetings.length === 0
           ? h(
             'div',
