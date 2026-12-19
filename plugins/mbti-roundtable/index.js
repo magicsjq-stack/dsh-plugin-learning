@@ -1,19 +1,33 @@
 /**
  * MBTI 圆桌 —— Host 端（跑在 Node.js 里）。
  *
- * 一个两段式的工具：
- *   1) 粗筛：调一次模型，把「事情/工作」翻译成 6 个维度的需求分（0–5）；
- *   2) 打分：用内置的「16 型 × 6 维」表做公式计算并排名；
- *   3) 细析：取前 top_n 名（+ 可关闭的保底 INFP），对每个人格并行各调一次模型，
- *      每人格看不到其他人格的回答；
- *   4) 返回排名 + 细析，交给主 AI 做最终汇总。
+ * 两个工具：
+ *   mbti_roundtable          评分 + 细析（粗筛 → 公式排名 → 并行细析）
+ *   mbti_roundtable_meeting  圆桌会议（复用上次细析：前 N 名主讲，其余评议，主讲回应）
+ *
+ * 圆桌规则（默认）：
+ *   - 参会：上次评分的入选者（前 topN + 保底 INFP，默认 5 人）
+ *   - 主讲：按得分排序的前 keySpeakers 名（默认 2）
+ *   - 评议员：其余参会者，写一段短评（补充 / 风险 / 反对）
+ *   - 初评：复用上次评分里的细析（找不到时只为主讲现场生成初评）
+ *   - 每个阶段内部并行调用；评议和回应分两波
  *
  * 注意：这是视角模拟，不是心理测评。
  */
 
 import Schema from '@deepseek-ai/schemastery'
 import { DIMENSIONS, PERSONAS } from './personas.js'
-import { SCREENING_SYSTEM, buildScreeningUser, buildDetailSystem, buildDetailUser } from './prompts.js'
+import {
+  SCREENING_SYSTEM,
+  buildScreeningUser,
+  buildDetailSystem,
+  buildDetailUser,
+  formatViews,
+  buildCritiqueSystem,
+  buildCritiqueUser,
+  buildResponseSystem,
+  buildResponseUser,
+} from './prompts.js'
 
 export const name = 'mbti-roundtable'
 
@@ -23,17 +37,22 @@ export const Config = Schema.object({
     .description('排名不在前 topN 时也默认加入细析的人格类型；留空则关闭'),
   topN: Schema.natural().min(1).max(16).default(4).description('默认细析人数'),
   detailChars: Schema.natural().min(80).max(2000).default(400).description('每份细析的篇幅上限（字）'),
+  keySpeakers: Schema.natural().min(1).max(8).default(2).description('圆桌会议主讲人数（按得分取前几名）'),
+  criticChars: Schema.natural().min(30).max(500).default(80).description('评议员短评的字数上限'),
+  speakerChars: Schema.natural().min(50).max(1000).default(200).description('主讲人回应的字数上限'),
 })
 
 export function apply(ctx, config) {
   ctx.inject(['tools', 'llm'], (inner) => {
-    ctx.effect(() => inner.tools.register(makeTool(inner.llm, config)), 'mbti-roundtable.tool')
+    const ratings = new Map()
+    ctx.effect(() => inner.tools.register(makeTool(inner.llm, config, ratings)), 'mbti-roundtable.tool')
+    ctx.effect(() => inner.tools.register(makeMeetingTool(inner.llm, config, ratings)), 'mbti-roundtable.meeting')
   })
 }
 
-/* -------------------------------- 工具定义 -------------------------------- */
+/* -------------------------------- 评分工具 -------------------------------- */
 
-function makeTool(llm, config) {
+function makeTool(llm, config, ratings) {
   return {
     name: 'mbti_roundtable',
     description:
@@ -42,6 +61,7 @@ function makeTool(llm, config) {
       + 'Step 2: a fixed 16-type × 6-dimension affinity table turns the demand into a 0–100 fit score for all 16 types, deterministically. '
       + 'Step 3: the top N types (default 4; plus the guard type, INFP by default, when it did not make the top N) each write an independent analysis in parallel. '
       + 'Returns the work profile, the full 16-type ranking with scores, and the detailed analyses; synthesize consensus, differences and any fit gap in your reply. '
+      + 'The result also attaches structured presentation data used by the chat badge (ranking, selected types, topic). '
       + 'Use it when the user asks which MBTI types suit a job/situation or wants MBTI perspectives on one thing. '
       + 'This is perspective simulation, not psychological assessment.',
     parameters: {
@@ -72,6 +92,7 @@ function makeTool(llm, config) {
       schema: {
         type: 'object',
         properties: {
+          topic: { type: 'string' },
           model: { type: 'string' },
           workProfile: { type: 'object' },
           ranking: { type: 'array', items: { type: 'object' } },
@@ -79,12 +100,13 @@ function makeTool(llm, config) {
           guardAdded: { type: 'string' },
           details: { type: 'array', items: { type: 'object' } },
         },
-        required: ['model', 'workProfile', 'ranking', 'selected', 'guardAdded', 'details'],
+        required: ['topic', 'model', 'workProfile', 'ranking', 'selected', 'guardAdded', 'details'],
         additionalProperties: false,
       },
       render(_args, value) {
         const lines = []
         lines.push(`【MBTI 圆桌】模型：${value.model}`)
+        lines.push(`话题：${shorten(value.topic, 300)}`)
         lines.push('')
         lines.push('工作画像（六维需求分 0–5）：')
         if (value.workProfile?.summary) lines.push(`  概括：${value.workProfile.summary}`)
@@ -105,6 +127,18 @@ function makeTool(llm, config) {
           else lines.push(detail.analysis || '（空）')
         }
         return [{ type: 'text', text: lines.join('\n') }]
+      },
+      presentationMeta(_args, value) {
+        return {
+          kind: 'mbti-rating',
+          topic: value.topic,
+          model: value.model,
+          summary: value.workProfile?.summary || '',
+          demand: value.workProfile?.demand || [],
+          ranking: value.ranking || [],
+          selected: value.selected || [],
+          guardAdded: value.guardAdded || '',
+        }
       },
     },
     timeoutMs: 480000,
@@ -179,7 +213,19 @@ function makeTool(llm, config) {
         }
       }))
 
+      const ranking = ranked.map(({ type, nickname, score, drivers }) => ({ type, nickname, score, drivers }))
+
+      // 记住本次评分，供同一会话里的圆桌会议复用细析
+      rememberRating(ratings, exec, {
+        topic,
+        summary: profile.summary,
+        ranking,
+        selected: selected.map((item) => item.type),
+        details,
+      })
+
       return {
+        topic,
         model: route.model,
         workProfile: {
           summary: profile.summary,
@@ -190,10 +236,267 @@ function makeTool(llm, config) {
             reason: profile.reasons[dim.key] || '',
           })),
         },
-        ranking: ranked.map(({ type, nickname, score, drivers }) => ({ type, nickname, score, drivers })),
+        ranking,
         selected: selected.map((item) => item.type),
         guardAdded: guardAdded || '',
         details,
+      }
+    },
+  }
+}
+
+/* -------------------------------- 圆桌工具 -------------------------------- */
+
+function makeMeetingTool(llm, config, ratings) {
+  return {
+    name: 'mbti_roundtable_meeting',
+    description:
+      'Hold a short MBTI round-table meeting on a topic that was already scored by mbti_roundtable, reusing the detailed analyses from that rating as the opening views. '
+      + 'The top key_speakers types act as main speakers; the rest are critics. '
+      + 'Critics write short critiques (a missed point, a risk, or a disagreement) in parallel; main speakers then respond to the critiques in parallel. '
+      + 'Returns the transcript (participants, initial views when generated now, critiques, responses); write the final meeting summary (consensus, disagreements, advice). '
+      + 'If the last rating is unavailable (e.g. the plugin restarted), it falls back to generating opening views for the main speakers first. '
+      + 'This is perspective simulation, not psychological assessment.',
+    parameters: {
+      type: 'object',
+      properties: {
+        topic: {
+          type: 'string',
+          description: 'The meeting topic. Use the same topic text passed to mbti_roundtable so the cached rating and analyses can be reused.',
+        },
+        participants: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'MBTI type codes for the meeting, ordered from highest to lowest fit (e.g. ["ENTJ","INTJ","ESTJ","ENFJ","INFP"]). '
+            + 'Omit to use the selected types from the last mbti_roundtable call in this session.',
+        },
+      },
+      required: ['topic'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          topic: { type: 'string' },
+          model: { type: 'string' },
+          reusedAnalyses: { type: 'boolean' },
+          participants: { type: 'array', items: { type: 'object' } },
+          initial: { type: 'array', items: { type: 'object' } },
+          critiques: { type: 'array', items: { type: 'object' } },
+          responses: { type: 'array', items: { type: 'object' } },
+        },
+        required: ['topic', 'model', 'reusedAnalyses', 'participants', 'initial', 'critiques', 'responses'],
+        additionalProperties: false,
+      },
+      render(_args, value) {
+        const roleOf = new Map((value.participants || []).map((p) => [p.type, p.role]))
+        const lines = []
+        lines.push(`【MBTI 圆桌会议】模型：${value.model}`)
+        lines.push(`话题：${shorten(value.topic, 300)}`)
+        lines.push('参会者：' + (value.participants || []).map((p) =>
+          `${p.type} ${p.nickname}（${p.role === 'key' ? '主讲' : '评议'}${typeof p.score === 'number' ? `，${p.score} 分` : ''}）`).join('；'))
+        if (value.reusedAnalyses) {
+          lines.push('初评：复用上一次评分里的细析（内容见上一步 mbti_roundtable 结果，这里不重复）。')
+        } else if (value.initial && value.initial.length) {
+          lines.push('')
+          lines.push('【初评】（主讲）')
+          for (const view of value.initial) {
+            lines.push(`=== ${view.type} ${view.nickname} ===`)
+            if (view.error) lines.push(`[失败] ${view.error}`)
+            else lines.push(view.text || '（空）')
+          }
+        }
+        if (value.critiques && value.critiques.length) {
+          lines.push('')
+          lines.push('【评议】（评议员）')
+          for (const view of value.critiques) {
+            lines.push(`=== ${view.type} ${view.nickname} · ${roleOf.get(view.type) === 'critic' ? '评议' : '发言'} ===`)
+            if (view.error) lines.push(`[失败] ${view.error}`)
+            else lines.push(view.text || '（空）')
+          }
+        }
+        if (value.responses && value.responses.length) {
+          lines.push('')
+          lines.push('【回应】（主讲）')
+          for (const view of value.responses) {
+            lines.push(`=== ${view.type} ${view.nickname} · 回应 ===`)
+            if (view.error) lines.push(`[失败] ${view.error}`)
+            else lines.push(view.text || '（空）')
+          }
+        }
+        lines.push('')
+        lines.push('请根据以上发言写会议总结：共识、分歧、对用户的建议（中文、简洁）。')
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+      presentationMeta(_args, value) {
+        return {
+          kind: 'mbti-meeting',
+          topic: value.topic,
+          model: value.model,
+          reusedAnalyses: value.reusedAnalyses,
+          participants: value.participants,
+          initial: value.initial,
+          critiques: value.critiques,
+          responses: value.responses,
+        }
+      },
+    },
+    timeoutMs: 480000,
+    isConcurrencySafe: () => true,
+
+    async execute(args, exec) {
+      const topic = String(args?.topic ?? '').trim()
+      if (!topic) throw new Error('mbti_roundtable_meeting: topic is required')
+      if (topic.length > 12000) throw new Error('mbti_roundtable_meeting: topic is too long (max 12000 characters)')
+
+      const route = resolveRoute(exec)
+      if (!route) throw new Error('mbti_roundtable_meeting: could not determine the model route (provider/model) for this session')
+
+      const settings = config || {}
+      const keySpeakerLimit = clampInt(settings.keySpeakers, 2, 1, 8)
+      const criticChars = clampInt(settings.criticChars, 80, 30, 500)
+      const speakerChars = clampInt(settings.speakerChars, 200, 50, 1000)
+      const detailChars = clampInt(settings.detailChars, 400, 80, 2000)
+
+      const cache = sessionRating(ratings, exec)
+
+      // 参会人（类型代码）
+      const rawParticipants = Array.isArray(args?.participants) && args.participants.length
+        ? args.participants
+        : (cache ? cache.selected : [])
+      const participants = []
+      const seen = new Set()
+      for (const raw of rawParticipants) {
+        const type = String(raw ?? '').trim().toUpperCase()
+        if (!PERSONAS[type] || seen.has(type)) continue
+        seen.add(type)
+        participants.push(type)
+      }
+      if (participants.length === 0) {
+        throw new Error('mbti_roundtable_meeting: no participants（先在会话里调用 mbti_roundtable 评分，或在 participants 里传 MBTI 类型列表）')
+      }
+
+      // 按上次排名的分数从高到低排（决定谁是主讲）
+      const scoreByType = new Map()
+      if (cache?.ranking) for (const item of cache.ranking) scoreByType.set(item.type, item.score)
+      if (scoreByType.size > 0) {
+        participants.sort((a, b) => (scoreByType.get(b) ?? -1) - (scoreByType.get(a) ?? -1))
+      }
+      const keyCount = participants.length > 1 ? Math.min(keySpeakerLimit, participants.length - 1) : 1
+      const keySpeakers = participants.slice(0, keyCount)
+      const critics = participants.slice(keyCount)
+
+      // 能否复用上次评分的细析？
+      const cachedDetails = new Map()
+      if (cache?.details) {
+        for (const detail of cache.details) {
+          if (detail && detail.type && typeof detail.analysis === 'string' && detail.analysis.trim()) {
+            cachedDetails.set(detail.type, detail)
+          }
+        }
+      }
+      const canReuse = !!cache
+        && normalizeTopic(cache.topic) === normalizeTopic(topic)
+        && participants.every((type) => cachedDetails.has(type))
+
+      // 初评：复用，或只为「主讲」现场生成
+      let initial = []
+      if (canReuse) {
+        initial = participants.map((type) => makeView(type, cachedDetails.get(type).analysis, keySpeakers.includes(type) ? '主讲' : '参会'))
+      } else {
+        initial = await Promise.all(keySpeakers.map(async (type) => {
+          const persona = PERSONAS[type]
+          try {
+            const text = await callModel(llm, route, {
+              system: buildDetailSystem(type, persona, detailChars),
+              user: buildDetailUser(topic, cache?.summary || ''),
+              maxTokens: Math.min(6000, Math.max(1500, detailChars * 4)),
+              signal: exec?.signal,
+              timeoutMs: 180000,
+            })
+            return makeView(type, text, '主讲')
+          } catch (error) {
+            return { type, nickname: persona.nickname, roleLabel: '主讲', error: error?.message || String(error) }
+          }
+        }))
+      }
+
+      const initialForPrompt = initial.filter((view) => typeof view.text === 'string' && view.text.trim())
+      const initialText = formatViews(initialForPrompt.map((view) => ({
+        type: view.type,
+        nickname: view.nickname,
+        roleLabel: view.roleLabel || '参会',
+        text: view.text,
+      })))
+
+      // 评议：非主讲人写短评（并行）
+      const critiques = []
+      if (critics.length > 0 && initialText) {
+        const results = await Promise.all(critics.map(async (type) => {
+          const persona = PERSONAS[type]
+          try {
+            const text = await callModel(llm, route, {
+              system: buildCritiqueSystem(type, persona, criticChars),
+              user: buildCritiqueUser(topic, initialText),
+              maxTokens: Math.min(1200, Math.max(400, criticChars * 4)),
+              signal: exec?.signal,
+              timeoutMs: 120000,
+            })
+            return makeView(type, text, '评议')
+          } catch (error) {
+            return { type, nickname: persona.nickname, roleLabel: '评议', error: error?.message || String(error) }
+          }
+        }))
+        critiques.push(...results)
+      }
+
+      const critiqueTexts = critiques.filter((view) => typeof view.text === 'string' && view.text.trim())
+      const critiquesForPrompt = formatViews(critiqueTexts.map((view) => ({
+        type: view.type,
+        nickname: view.nickname,
+        roleLabel: '评议',
+        text: view.text,
+      })))
+
+      // 回应：主讲人回应评议（并行）
+      const responses = []
+      if (critiqueTexts.length > 0) {
+        const results = await Promise.all(keySpeakers.map(async (type) => {
+          const persona = PERSONAS[type]
+          try {
+            const text = await callModel(llm, route, {
+              system: buildResponseSystem(type, persona, speakerChars, critiqueTexts.length),
+              user: buildResponseUser(topic, initialText, critiquesForPrompt),
+              maxTokens: Math.min(2000, Math.max(500, speakerChars * 4)),
+              signal: exec?.signal,
+              timeoutMs: 180000,
+            })
+            return makeView(type, text, '回应')
+          } catch (error) {
+            return { type, nickname: persona.nickname, roleLabel: '回应', error: error?.message || String(error) }
+          }
+        }))
+        responses.push(...results)
+      }
+
+      return {
+        topic,
+        model: route.model,
+        reusedAnalyses: canReuse,
+        participants: participants.map((type) => {
+          const row = {
+            type,
+            nickname: PERSONAS[type].nickname,
+            role: keySpeakers.includes(type) ? 'key' : 'critic',
+          }
+          if (scoreByType.has(type)) row.score = scoreByType.get(type)
+          return row
+        }),
+        initial: cleanViews(initial),
+        critiques: cleanViews(critiques),
+        responses: cleanViews(responses),
       }
     },
   }
@@ -205,6 +508,33 @@ function clampInt(value, fallback, min, max) {
   const number = Number(value)
   if (!Number.isFinite(number)) return fallback
   return Math.min(max, Math.max(min, Math.round(number)))
+}
+
+function shorten(text, limit) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim()
+  return value.length > limit ? `${value.slice(0, limit)}…` : value
+}
+
+function normalizeTopic(topic) {
+  return String(topic ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function makeView(type, text, roleLabel) {
+  const persona = PERSONAS[type]
+  const view = { type, nickname: persona.nickname }
+  if (roleLabel) view.roleLabel = roleLabel
+  if (typeof text === 'string' && text) view.text = text
+  return view
+}
+
+/** 去掉 undefined，保证返回的是 lossless JSON。 */
+function cleanViews(views) {
+  return views.map((view) => {
+    const row = { type: view.type, nickname: view.nickname }
+    if (typeof view.text === 'string' && view.text) row.text = view.text
+    if (typeof view.error === 'string' && view.error) row.error = view.error
+    return row
+  })
 }
 
 /** 从工具执行上下文里取当前会话的模型路由。 */
@@ -223,6 +553,32 @@ function resolveRoute(exec) {
   }
   return null
 }
+
+/* ------------------------------- 会话级评分缓存 ------------------------------ */
+
+function sessionIdOf(exec) {
+  try {
+    const id = exec?.agent?.session?.id
+    return typeof id === 'string' && id ? id : null
+  } catch {
+    return null
+  }
+}
+
+function rememberRating(ratings, exec, value) {
+  const id = sessionIdOf(exec)
+  if (!id) return
+  if (ratings.has(id)) ratings.delete(id)
+  ratings.set(id, { ...value, savedAt: Date.now() })
+  while (ratings.size > 40) ratings.delete(ratings.keys().next().value)
+}
+
+function sessionRating(ratings, exec) {
+  const id = sessionIdOf(exec)
+  return id ? ratings.get(id) || null : null
+}
+
+/* --------------------------------- 模型调用 -------------------------------- */
 
 /** 调用一次模型，返回纯文本。 */
 async function callModel(llm, route, { system, user, maxTokens, signal, timeoutMs }) {
@@ -272,6 +628,8 @@ async function callModel(llm, route, { system, user, maxTokens, signal, timeoutM
   if (!text) throw new Error('模型没有返回文本')
   return text
 }
+
+/* --------------------------------- 评分逻辑 -------------------------------- */
 
 function extractJson(text) {
   const trimmed = String(text).trim()

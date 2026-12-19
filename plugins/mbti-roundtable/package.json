@@ -1,16 +1,18 @@
 {
   "name": "@local/mbti-roundtable",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "MBTI 圆桌：用可解释的六维打分给 16 型人格排匹配度，再让排名靠前的人格各自独立分析同一件事。",
+  "description": "MBTI 圆桌：用可解释的六维打分给 16 型人格排匹配度，再让排名靠前的人格各自独立分析同一件事；支持圆桌会议与聊天徽章。",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "client.js",
     "personas.js",
     "prompts.js",
     "cordis.patch.yml",
@@ -19,7 +21,15 @@
     "icon.svg"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    }
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.20.1"

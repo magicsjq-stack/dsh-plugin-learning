@@ -46,3 +46,43 @@ export function buildDetailUser(topic, summary) {
   const head = summary ? `（对这件事的概括：${summary}）\n\n` : ''
   return `${head}我们都在看同一件事：\n\n${topic}\n\n请以你的人格视角给出分析。`
 }
+
+/** 把若干份发言拼成转录文本。 */
+export function formatViews(views) {
+  return views
+    .filter((view) => view && typeof view.text === 'string' && view.text.trim())
+    .map((view) => `【${view.type} ${view.nickname}${view.roleLabel ? ` · ${view.roleLabel}` : ''}】\n${view.text.trim()}`)
+    .join('\n\n')
+}
+
+/** 评议员（非主讲）的 system prompt。 */
+export function buildCritiqueSystem(type, persona, chars) {
+  return `你现在以 MBTI 类型 ${type}（${persona.nickname}）的视角，担任圆桌会议的“评议员”。
+
+${persona.prompt}
+
+圆桌会议进入评议环节。请阅读下方参会者的初评，然后用第一人称写一段不超过 ${chars} 字的简体中文评议：
+- 至少点名提到一位参会者；
+- 侧重：补充一个别人忽略的点 / 指出一个风险或盲点 / 明确说出你不同意的地方；
+- 不要重复自己的初评（如有），不要客套，不要分点列清单。`
+}
+
+export function buildCritiqueUser(topic, initialViewsText) {
+  return `话题：${topic}\n\n参会者初评：\n${initialViewsText}\n\n请给出你的评议。`
+}
+
+/** 主讲人的 system prompt（回应评议）。 */
+export function buildResponseSystem(type, persona, chars, criticCount) {
+  const callout = criticCount > 0
+    ? `至少点名回应 ${Math.min(2, criticCount)} 位评议员`
+    : '说明你对这些评议的看法'
+  return `你现在以 MBTI 类型 ${type}（${persona.nickname}）的视角，担任圆桌会议的“主讲人”。
+
+${persona.prompt}
+
+圆桌会议进入回应环节：评议员已经提出了意见。请用你的风格回应，${callout}，清楚说明你接受、反驳或补充什么；不超过 ${chars} 字简体中文；不要重复你的初评。`
+}
+
+export function buildResponseUser(topic, initialViewsText, critiquesText) {
+  return `话题：${topic}\n\n【初评】\n${initialViewsText}\n\n【评议】\n${critiquesText}\n\n请作为主讲人回应。`
+}
