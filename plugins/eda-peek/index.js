@@ -61,6 +61,22 @@ const peekTool = {
     additionalProperties: false,
   },
 
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        kind: { type: 'string' },
+      },
+      required: ['path', 'kind'],
+      additionalProperties: true,
+    },
+    render(_args, value) {
+      const text = JSON.stringify(value, null, 2)
+      return [{ type: 'text', text: text.length > 8000 ? text.slice(0, 8000) + '\n…(truncated)' : text }]
+    },
+  },
+
   timeoutMs: 30000,
   isConcurrencySafe: () => true,
 

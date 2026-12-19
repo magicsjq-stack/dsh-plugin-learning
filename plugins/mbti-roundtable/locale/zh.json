@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MBTI 圆桌",
+    "description": "新增 mbti_roundtable 工具：先按六个维度给 16 型人格算与工作/问题的匹配分，再让排名靠前的人格各自独立地分析。",
+    "detail": "docs/DETAIL.md"
+  }
+}

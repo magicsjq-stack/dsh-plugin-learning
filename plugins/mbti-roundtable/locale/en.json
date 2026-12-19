@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MBTI round table",
+    "description": "Adds an mbti_roundtable tool: scores all 16 MBTI types against a topic with a six-dimension formula, then lets the top-ranked types analyze it independently.",
+    "detail": "docs/DETAIL.md"
+  }
+}

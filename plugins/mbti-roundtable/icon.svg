@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="MBTI round table">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#1c2f4a"/>
+  <circle cx="32" cy="32" r="9" fill="#f2f6fb"/>
+  <circle cx="32" cy="13" r="6" fill="#f2b84b"/>
+  <circle cx="51" cy="32" r="6" fill="#5ec8f2"/>
+  <circle cx="32" cy="51" r="6" fill="#8fe3b0"/>
+  <circle cx="13" cy="32" r="6" fill="#f28b82"/>
+  <path d="M32 22v2M42 32h-2M32 42v-2M22 32h2" stroke="#1c2f4a" stroke-width="3" stroke-linecap="round"/>
+</svg>

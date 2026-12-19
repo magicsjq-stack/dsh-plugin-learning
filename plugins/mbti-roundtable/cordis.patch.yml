@@ -1,0 +1,3 @@
+- insert:
+    - id: mbti-roundtable
+      name: '@local/mbti-roundtable'

@@ -189,6 +189,35 @@ const cliTool = {
     additionalProperties: false,
   },
 
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        exe: { type: 'string' },
+        stdout: { type: 'string' },
+        stderr: { type: 'string' },
+      },
+      required: ['exe'],
+      additionalProperties: true,
+    },
+    render(_args, value) {
+      const lines = []
+      lines.push(`exe: ${value.exe}`)
+      if (Array.isArray(value.argv)) lines.push(`argv: ${value.argv.join(' ')}`)
+      if (value.exitCode !== undefined) lines.push(`exitCode: ${value.exitCode}`)
+      if (value.timedOut) lines.push('timedOut: true')
+      if (value.hint) lines.push(`hint: ${value.hint}`)
+      if (value.stdout) lines.push('--- stdout ---', String(value.stdout))
+      if (value.stderr) lines.push('--- stderr ---', String(value.stderr))
+      if (value.stdout === '' || value.stdout === undefined) {
+        if (value.result !== undefined) lines.push('--- result ---', JSON.stringify(value.result, null, 2))
+        else if (value.parseError) lines.push(`parseError: ${value.parseError}`)
+      }
+      const text = lines.join('\n')
+      return [{ type: 'text', text: text.length > 8000 ? text.slice(0, 8000) + '\n…(truncated)' : text }]
+    },
+  },
+
   timeoutMs: 900000,
   isConcurrencySafe: () => false,
 
