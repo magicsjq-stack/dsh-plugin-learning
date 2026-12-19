@@ -1,0 +1,25 @@
+{
+  "name": "@local/session-postman",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "会话邮差：把任务异步派给配置好的「固定工位」会话（其他工作区已有的对话），并查询结果。",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1"
+  }
+}

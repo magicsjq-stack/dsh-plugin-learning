@@ -1,0 +1,3 @@
+- insert:
+    - id: session-postman
+      name: '@local/session-postman'

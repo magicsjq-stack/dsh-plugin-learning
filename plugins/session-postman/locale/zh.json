@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "会话邮差",
+    "description": "新增 session_postman 工具：把任务异步派给配置好的固定工位会话（其他工作区已有的对话），并查询结果。",
+    "detail": "docs/DETAIL.md"
+  }
+}

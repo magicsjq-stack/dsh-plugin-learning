@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Session postman",
+    "description": "Adds a session_postman tool: asynchronously dispatch tasks to configured workstation sessions in other workspaces, then check status and read the final reply.",
+    "detail": "docs/DETAIL.md"
+  }
+}
